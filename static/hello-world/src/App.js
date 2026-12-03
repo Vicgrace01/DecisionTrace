@@ -56,7 +56,7 @@ function DecisionRegister() {
           onClick={scan}
           disabled={loading}
         >
-          {loading ? 'Scanning...' : '↻ Scan Confluence'}
+          {loading ? 'Scanning...' : 'â†» Scan Confluence'}
         </button>
       </section>
 
@@ -80,7 +80,7 @@ function DecisionRegister() {
 
       {!results && !loading && !error && (
         <div className="dt-register-empty">
-          <div className="dt-empty-icon">◈</div>
+          <div className="dt-empty-icon">â—ˆ</div>
           <h3>Your decision sources start here.</h3>
           <p>
             Scan Confluence to discover pages containing decision-related
@@ -128,12 +128,12 @@ function DecisionRegister() {
                   <h3>
                     {page.url ? (
                       <a href={page.url} target="_blank" rel="noreferrer">
-                        {page.title} ↗
+                        {page.title} â†—
                       </a>
                     ) : page.title}
                   </h3>
                 </div>
-                <span className="dt-page-review">Needs review · {page.declaredStatus}</span>
+                <span className="dt-page-review">Needs review Â· {page.declaredStatus}</span>
               </div>
 
               <p className="dt-page-preview">
@@ -297,6 +297,42 @@ function App() {
 
   const issue = snapshot?.issue;
   const coverage = snapshot?.decisionCoverage;
+  const intelligence = snapshot?.decisionIntelligence;
+  const decisionMatches = Array.isArray(intelligence?.decisionMatches)
+    ? intelligence.decisionMatches
+    : [];
+  const decisionSummary = intelligence?.summary ?? {};
+  const outcome = intelligence?.outcome ?? 'ANALYSIS_UNAVAILABLE';
+  const analysisAvailable = Boolean(intelligence?.sourceCoverage);
+
+  const outcomeLabels = {
+    ALIGNED_WITH_APPROVED_DECISION_SIGNAL: 'ALIGNED SIGNAL',
+    HUMAN_REVIEW_REQUIRED: 'HUMAN REVIEW REQUIRED',
+    POTENTIALLY_STALE_DECISION: 'POTENTIALLY STALE',
+    STALE_APPROVAL_REQUIRES_REVIEW: 'STALE APPROVAL',
+    REJECTED_DECISION_MATCH: 'REJECTED DECISION',
+    UNVERIFIED_DECISION_CANDIDATE_MATCH: 'UNVERIFIED DECISION',
+    NO_DECISION_MATCH: 'NO MATCH FOUND',
+    ANALYSIS_UNAVAILABLE: 'ANALYSIS UNAVAILABLE',
+  };
+
+  const outcomeTones = {
+    ALIGNED_WITH_APPROVED_DECISION_SIGNAL: 'good',
+    HUMAN_REVIEW_REQUIRED: 'warning',
+    POTENTIALLY_STALE_DECISION: 'danger',
+    STALE_APPROVAL_REQUIRES_REVIEW: 'danger',
+    REJECTED_DECISION_MATCH: 'danger',
+    UNVERIFIED_DECISION_CANDIDATE_MATCH: 'warning',
+    NO_DECISION_MATCH: 'neutral',
+    ANALYSIS_UNAVAILABLE: 'warning',
+  };
+
+  const staleDecisionCount =
+    (decisionSummary.approvedSupersededMatches ?? 0) +
+    (decisionSummary.staleApprovalMatches ?? 0);
+
+  const outcomeLabel = outcomeLabels[outcome] ?? 'REVIEW RESULT';
+  const outcomeTone = outcomeTones[outcome] ?? 'neutral';
 
   if (!issue) return null;
 
@@ -320,7 +356,7 @@ function App() {
             onClick={loadIssue}
             disabled={loading}
           >
-            {loading ? 'Refreshing...' : '↻ Refresh'}
+            {loading ? 'Refreshing...' : 'â†» Refresh'}
           </button>
         </div>
       </header>
@@ -373,31 +409,218 @@ function App() {
         )}
       </section>
 
-      <section className="dt-coverage">
+            <section className="dt-coverage dt-decision-intelligence">
         <div className="dt-section-heading">
           <div>
-            <div className="dt-eyebrow">DECISION COVERAGE</div>
-            <h2>Decision alignment</h2>
+            <div className="dt-eyebrow">DECISION INTELLIGENCE</div>
+            <h2>What governs this work?</h2>
           </div>
-          <span className="dt-pending">NOT YET ACTIVE</span>
+          <span className={`dt-outcome-pill dt-tone-${outcomeTone}`}>
+            {outcomeLabel}
+          </span>
         </div>
 
-        <div className="dt-pending-card">
-          <div className="dt-pending-symbol">↗</div>
-          <div className="dt-pending-content">
-            <h3>Jira is connected. Decision sources are next.</h3>
-            <p>
-              Jira issue context is available. Confluence decisions
-              must be discovered and reviewed before conflict detection
-              can produce a verdict.
-            </p>
+        <div className={`dt-verdict dt-verdict-${outcomeTone}`}>
+          <div className="dt-verdict-top">
+            <span className="dt-verdict-label">ANALYSIS RESULT</span>
+            <span className="dt-verdict-issue">{issue.key}</span>
           </div>
+          <p>
+            {intelligence?.interpretation?.[outcome] ||
+              intelligence?.message ||
+              'Decision analysis is not currently available.'}
+          </p>
+          {!analysisAvailable && intelligence?.detail && (
+            <div className="dt-analysis-detail">
+              Diagnostic: {intelligence.detail}
+            </div>
+          )}
+        </div>
+
+        {analysisAvailable && (
+          <>
+            <div className="dt-decision-stats">
+              <div className="dt-decision-stat">
+                <span>ACTIVE APPROVALS</span>
+                <strong>{decisionSummary.approvedActiveMatches ?? 0}</strong>
+              </div>
+              <div className="dt-decision-stat">
+                <span>STALE SIGNALS</span>
+                <strong>{staleDecisionCount}</strong>
+              </div>
+              <div className="dt-decision-stat">
+                <span>UNVERIFIED</span>
+                <strong>{decisionSummary.unverifiedCandidateMatches ?? 0}</strong>
+              </div>
+              <div className="dt-decision-stat">
+                <span>REJECTED</span>
+                <strong>{decisionSummary.rejectedMatches ?? 0}</strong>
+              </div>
+            </div>
+
+            <div className="dt-source-coverage">
+              Searched {intelligence.sourceCoverage.confluencePagesScanned ?? 0}
+              {' '}Confluence pages and found{' '}
+              {intelligence.sourceCoverage.decisionCandidates ?? 0}
+              {' '}decision candidates.
+            </div>
+
+            {decisionMatches.length === 0 && (
+              <div className="dt-no-decision-match">
+                <div className="dt-no-decision-icon">◈</div>
+                <div>
+                  <h3>No matched decision claims</h3>
+                  <p>
+                    No extracted decision claim matched this issue.
+                    This does not prove that the work is unrelated to
+                    every organisational decision.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {decisionMatches.length > 0 && (
+              <div className="dt-decision-results">
+                <div className="dt-decision-results-heading">
+                  <div>
+                    <h3>Governing decision candidates</h3>
+                    <p>
+                      {decisionMatches.length} decision relationship
+                      {decisionMatches.length === 1 ? '' : 's'} found
+                      for this Jira issue.
+                    </p>
+                  </div>
+                </div>
+
+                {decisionMatches.map((match, index) => {
+                  const claims = Array.isArray(match.matchedClaims)
+                    ? match.matchedClaims
+                    : [];
+                  const evidence = Array.isArray(match.evidence)
+                    ? match.evidence
+                    : [];
+
+                  return (
+                    <article
+                      className="dt-decision-card"
+                      key={`${match.decisionId}-${index}`}
+                    >
+                      <div className="dt-decision-card-heading">
+                        <div>
+                          <span className="dt-decision-id">
+                            DECISION {match.decisionId}
+                          </span>
+                          <h4>{match.decisionTitle}</h4>
+                        </div>
+
+                        {match.sourceUrl && (
+                          <a
+                            className="dt-source-link"
+                            href={match.sourceUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Open source ↗
+                          </a>
+                        )}
+                      </div>
+
+                      <div className="dt-decision-chips">
+                        <span className="dt-decision-chip">
+                          {String(match.relationship || 'decision match').replace(/-/g, ' ')}
+                        </span>
+                        <span className="dt-decision-chip">
+                          {String(match.decisionStatus || 'unknown').replace(/-/g, ' ')}
+                        </span>
+                        <span className="dt-decision-chip dt-review-chip">
+                          Review: {String(match.reviewerStatus || 'needs-review').replace(/-/g, ' ')}
+                        </span>
+                      </div>
+
+                      {match.staleApproval && (
+                        <div className="dt-stale-notice">
+                          The source has changed since its recorded approval.
+                          That approval is no longer authoritative.
+                        </div>
+                      )}
+
+                      {match.superseded && (
+                        <div className="dt-stale-notice">
+                          This decision has been superseded.
+                          {match.supersededBy
+                            ? ` Replacement: ${match.supersededBy}.`
+                            : ''}
+                        </div>
+                      )}
+
+                      {claims.length > 0 && (
+                        <div className="dt-match-section">
+                          <div className="dt-match-section-label">
+                            MATCHED CLAIMS
+                          </div>
+                          <div className="dt-match-claims">
+                            {claims.map((claim, claimIndex) => (
+                              <div
+                                className="dt-match-claim"
+                                key={`${claim.kind}-${claimIndex}`}
+                              >
+                                <span className={
+                                  claim.kind === 'EXCLUDE'
+                                    ? 'dt-claim-type dt-exclude'
+                                    : 'dt-claim-type'
+                                }>
+                                  {claim.kind}
+                                </span>
+                                <span>{claim.text ?? claim.value}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {evidence.length > 0 && (
+                        <div className="dt-match-section">
+                          <div className="dt-match-section-label">
+                            SUPPORTING EVIDENCE
+                          </div>
+                          <div className="dt-evidence-list">
+                            {evidence.map((item, evidenceIndex) => (
+                              <div
+                                className="dt-evidence-item"
+                                key={`${item.sourceField}-${evidenceIndex}`}
+                              >
+                                <div className="dt-evidence-meta">
+                                  <span>{item.sourceField || 'source'}</span>
+                                  <span>{item.claimKind || 'CLAIM'}</span>
+                                </div>
+                                <strong>{item.claimText}</strong>
+                                <p>{item.excerpt}</p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+
+        <div className="dt-readonly-note">
+          <span className="dt-readonly-mark">i</span>
+          <p>
+            Read-only analysis. Evidence matches are signals, not proof
+            of a violation. Human review is required before enforcement.
+            DecisionTrace has not modified Jira or Confluence.
+          </p>
         </div>
       </section>
 
       <section className="dt-context-grid">
         <div className="dt-context-card">
-          <span className="dt-card-icon">↳</span>
+          <span className="dt-card-icon">â†³</span>
           <div>
             <span className="dt-card-label">LINKED WORK</span>
             <strong>{issue.linkedIssues?.length ?? 0}</strong>
@@ -406,7 +629,7 @@ function App() {
         </div>
 
         <div className="dt-context-card">
-          <span className="dt-card-icon">≡</span>
+          <span className="dt-card-icon">â‰¡</span>
           <div>
             <span className="dt-card-label">DISCUSSION</span>
             <strong>{issue.commentCount ?? 0}</strong>
@@ -415,36 +638,16 @@ function App() {
         </div>
 
         <div className="dt-context-card">
-          <span className="dt-card-icon">◈</span>
+          <span className="dt-card-icon">â—ˆ</span>
           <div>
-            <span className="dt-card-label">SOURCE STATUS</span>
-            <strong>{coverage?.jiraConnected ? 'Connected' : 'Offline'}</strong>
-            <p>Jira issue context</p>
+            <span className="dt-card-label">DECISION SOURCES</span>
+            <strong>{coverage?.confluenceConnected ? 'Scanned' : 'Unavailable'}</strong>
+            <p>{coverage?.decisionCandidates ?? 0} candidates found</p>
           </div>
         </div>
       </section>
 
-      <section className="dt-next">
-        <div className="dt-eyebrow">THE NEXT LAYER</div>
-        <h2>From recorded decisions to verified consequences.</h2>
-        <div className="dt-next-steps">
-          <div>
-            <span>01</span>
-            <strong>Collect decisions</strong>
-            <p>Connect Confluence decision pages.</p>
-          </div>
-          <div>
-            <span>02</span>
-            <strong>Detect conflicts</strong>
-            <p>Compare decision claims against live Jira work.</p>
-          </div>
-          <div>
-            <span>03</span>
-            <strong>Review with evidence</strong>
-            <p>Let a person confirm or dismiss proposed flags.</p>
-          </div>
-        </div>
-      </section>
+
 
       <footer className="dt-footer">
         <span>DECISIONTRACE</span>

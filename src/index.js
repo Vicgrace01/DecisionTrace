@@ -75,8 +75,8 @@ function storageToText(html = '') {
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&rsquo;/gi, "'")
     .replace(/&lsquo;/gi, "'")
-    .replace(/&mdash;/gi, '—')
-    .replace(/&ndash;/gi, '–')
+    .replace(/&mdash;/gi, 'â€”')
+    .replace(/&ndash;/gi, 'â€“')
     .replace(/[\u200B-\u200F\uFEFF]/g, '')
     .replace(/[ \t]+/g, ' ')
     .replace(/\n[ \t]+/g, '\n')
@@ -956,6 +956,7 @@ resolver.define('getIssueSnapshot', async (req) => {
   const response = await api.asUser().requestJira(
     route`/rest/api/3/issue/${issueKey}?fields=summary,description,issuetype,status,priority,labels,assignee,duedate,issuelinks,comment`
   );
+
   if (!response.ok) {
     throw new Error(`Jira issue lookup failed (${response.status}). Check your permissions.`);
   }
@@ -963,6 +964,34 @@ resolver.define('getIssueSnapshot', async (req) => {
   const data = await response.json();
   const fields = data.fields ?? {};
   const workItem = mapJiraIssueToWorkItem(data);
+
+  // Use the same deterministic analysis engine as the Rovo action.
+  // A Confluence failure must not prevent Jira issue context from loading.
+  let decisionIntelligence;
+
+  try {
+    decisionIntelligence = await checkDecisionValidity({ issueKey });
+  } catch (analysisError) {
+    decisionIntelligence = {
+      outcome: 'ANALYSIS_UNAVAILABLE',
+      message: 'Decision analysis could not complete. Jira issue details remain available.',
+      detail: analysisError instanceof Error
+        ? analysisError.message
+        : String(analysisError),
+      decisionMatches: [],
+      summary: {},
+      sourceCoverage: null,
+      safety: {
+        readOnly: true,
+        jiraModified: false,
+        confluenceModified: false,
+        humanReviewRequiredForEnforcement: true,
+      },
+    };
+  }
+
+  const sourceCoverage = decisionIntelligence?.sourceCoverage ?? null;
+  const analysisAvailable = Boolean(sourceCoverage);
 
   return {
     issue: {
@@ -981,14 +1010,16 @@ resolver.define('getIssueSnapshot', async (req) => {
       linkedIssues: workItem.linkedWorkItemKeys,
     },
     workItem,
+    decisionIntelligence,
     decisionCoverage: {
       jiraConnected: true,
-      confluenceConnected: false,
-      status: 'awaiting_decision_source',
+      confluenceConnected: analysisAvailable,
+      status: analysisAvailable ? 'analysis_available' : 'analysis_unavailable',
+      confluencePagesScanned: sourceCoverage?.confluencePagesScanned ?? null,
+      decisionCandidates: sourceCoverage?.decisionCandidates ?? null,
     },
   };
 });
-
 resolver.define('getJudgeScenario', async () => {
   // Synthetic, explicitly labelled scenario. It exercises the same deterministic
   // graph engine as live data and does not create or modify Atlassian records.
@@ -998,14 +1029,14 @@ resolver.define('getJudgeScenario', async () => {
   const decisions = [
     {
       id: oldDecisionId,
-      title: 'Authentication provider standard — version 1',
+      title: 'Authentication provider standard â€” version 1',
       status: 'superseded',
       approvalState: 'approved',
       claims: [{ kind: 'USE', text: 'Vendor A' }],
     },
     {
       id: currentDecisionId,
-      title: 'Authentication provider standard — version 2',
+      title: 'Authentication provider standard â€” version 2',
       status: 'active',
       approvalState: 'approved',
       supersedes: [oldDecisionId],
