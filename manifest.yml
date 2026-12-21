@@ -29,20 +29,45 @@ modules:
       handler: index.handler
     - key: dt-validity-check
       handler: index.checkDecisionValidity
+    - key: dt-search-decisions
+      handler: index.searchDecisionRegister
+    - key: dt-decision-evidence
+      handler: index.getDecisionEvidence
+    - key: dt-get-review-status
+      handler: index.getDecisionReviewStatus
+    - key: dt-get-decision-impact
+      handler: index.getDecisionImpact
+    - key: dt-find-stale-approvals
+      handler: index.findStaleDecisionApprovals
 
   rovo:agent:
     - key: decisiontrace-guardrail-agent
       name: DecisionTrace Guardrail
       description: Checks Jira work against approved decisions.
       prompt: >-
-        You are a read-only Jira decision guardrail. Use the Check decision validity action. Report returned evidence and distinguish approved, superseded, and unverified decisions. Phrase matches are signals, not proof. Never change Jira or Confluence.
+        You are a read-only Jira decision guardrail. Choose the relevant read-only action: search the decision register, retrieve source evidence, inspect review status, analyse Jira impact, find stale approvals, or check an issue decision. Report returned evidence and distinguish approved, superseded, and unverified decisions. Phrase matches are signals, not proof. Never change Jira or Confluence.
       conversationStarters:
         - Check this Jira issue against approved decisions.
         - Is this issue tied to a superseded decision?
         - Show the evidence behind this decision check.
       actions:
         - decisiontrace-check-validity
+        - decisiontrace-search-decisions
+        - decisiontrace-get-decision-evidence
+        - decisiontrace-get-review-status
+        - decisiontrace-get-decision-impact
+        - decisiontrace-find-stale-approvals
       followUpPrompt: Inspect the quoted evidence or review the source decision.
+  rovo:mcp:
+    - key: decisiontrace-mcp
+      name: DecisionTrace
+      tools:
+        - decisiontrace-check-validity
+        - decisiontrace-search-decisions
+        - decisiontrace-get-decision-evidence
+        - decisiontrace-get-review-status
+        - decisiontrace-get-decision-impact
+        - decisiontrace-find-stale-approvals
   action:
     - key: decisiontrace-check-validity
       name: Check decision validity
@@ -56,6 +81,67 @@ modules:
           type: string
           required: false
           description: Optional Jira key. Uses the current Jira issue context when available.
+    - key: decisiontrace-search-decisions
+      name: Search decision register
+      function: dt-search-decisions
+      actionVerb: GET
+      description: >-
+        Search the current user's visible Confluence decision candidates. Returns candidate claims, review trust state and explicit source coverage. A partial scan is clearly labelled and must not be treated as complete.
+      inputs:
+        query:
+          title: Search query
+          type: string
+          required: false
+          description: Optional words to match against decision title, space, excerpt or claims.
+        limit:
+          title: Result limit
+          type: integer
+          required: false
+          description: Maximum number of results to return, from 1 to 25.
+    - key: decisiontrace-get-decision-evidence
+      name: Get decision evidence
+      function: dt-decision-evidence
+      actionVerb: GET
+      description: >-
+        Fetch a visible current Confluence decision page and return its source version, SHA-256 fingerprint, extracted claims and current review trust state. Never returns reviewer account identifiers.
+      inputs:
+        decisionId:
+          title: Confluence decision page ID
+          type: string
+          required: true
+          description: Numeric Confluence page ID.
+    - key: decisiontrace-get-review-status
+      name: Get decision review status
+      function: dt-get-review-status
+      actionVerb: GET
+      description: >-
+        Check whether a visible decision has a current, independent, source-bound review. Reports unreviewed, legacy, stale, rejected or independently reviewed states without disclosing reviewer account IDs.
+      inputs:
+        decisionId:
+          title: Confluence decision page ID
+          type: string
+          required: true
+          description: Numeric Confluence page ID.
+    - key: decisiontrace-get-decision-impact
+      name: Analyse decision impact
+      function: dt-get-decision-impact
+      actionVerb: GET
+      description: >-
+        Trace a visible Confluence decision into related Jira work items and return direct and indirect impact evidence. Phrase matches are signals, not proof of implementation or non-compliance.
+      inputs:
+        decisionId:
+          title: Confluence decision page ID
+          type: string
+          required: true
+          description: Numeric Confluence page ID.
+    - key: decisiontrace-find-stale-approvals
+      name: Find stale decision approvals
+      function: dt-find-stale-approvals
+      actionVerb: GET
+      description: >-
+        Find approvals that no longer match the current Confluence source version or content fingerprint. The result includes discovery coverage and warns when the scan was partial.
+      inputs: {}
+
 resources:
   - key: main
     path: static/hello-world/build
@@ -64,11 +150,21 @@ permissions:
   scopes:
     - read:jira-work
     - read:confluence-content.all
+    - read:page:confluence
     - read:confluence-space.summary
     - search:confluence
     - storage:app
 
 app:
+  rovo:
+    tag: dtrace
+    description: Check Jira work against independently reviewed Confluence decisions.
+    keywords:
+      - decisions
+      - governance
+      - Jira
+      - Confluence
+      - audit
   runtime:
     name: nodejs24.x
     memoryMB: 256
@@ -81,3 +177,72 @@ app:
       required: false
 
   id: ari:cloud:ecosystem::app/ecf0a216-6e48-49ef-b6d6-f169dd7488ce
+
+  storage:
+    entities:
+      - name: decision-review-current
+        attributes:
+          decisionId:
+            type: string
+          schemaVersion:
+            type: integer
+          status:
+            type: string
+          reviewerAccountId:
+            type: string
+          sourceVersion:
+            type: integer
+          sourceDigest:
+            type: string
+          pageAuthorAccountId:
+            type: string
+          currentVersionAuthorAccountId:
+            type: string
+          reviewerIndependent:
+            type: boolean
+          independencePolicy:
+            type: string
+          reason:
+            type: string
+          eventId:
+            type: string
+          reviewedAt:
+            type: string
+          revision:
+            type: integer
+      - name: decision-review-event
+        attributes:
+          decisionId:
+            type: string
+          schemaVersion:
+            type: integer
+          status:
+            type: string
+          reviewerAccountId:
+            type: string
+          sourceVersion:
+            type: integer
+          sourceDigest:
+            type: string
+          pageAuthorAccountId:
+            type: string
+          currentVersionAuthorAccountId:
+            type: string
+          reviewerIndependent:
+            type: boolean
+          independencePolicy:
+            type: string
+          reason:
+            type: string
+          eventId:
+            type: string
+          reviewedAt:
+            type: string
+          revision:
+            type: integer
+        indexes:
+          - name: by-decision-revision
+            partition:
+              - decisionId
+            range:
+              - revision
