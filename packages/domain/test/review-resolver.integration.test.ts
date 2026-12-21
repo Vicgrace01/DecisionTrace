@@ -13,6 +13,8 @@ const { mockRequestConfluence, mockDefinitions, mockStorage, mockState } = vi.ho
     pageStatusCode: 200,
     pageTitle: 'Decision: Authentication Provider',
     pageBody: '<p>Use Vendor A as the authentication provider.</p>',
+    pageAuthorId: 'source-page-author',
+    versionAuthorId: 'current-version-author',
     operations: [{ operation: 'update', targetType: 'page' }],
     operationsStatus: 200,
     failTransaction: false,
@@ -127,8 +129,10 @@ function configurePage() {
         id: pageId,
         status: mockState.pageStatus,
         title: mockState.pageTitle,
+        authorId: mockState.pageAuthorId,
+        spaceId: 'space-123',
         body: { storage: { value: mockState.pageBody } },
-        version: mockState.pageVersion === null ? {} : { number: mockState.pageVersion },
+        version: mockState.pageVersion === null ? {} : { number: mockState.pageVersion, authorId: mockState.versionAuthorId },
       }, mockState.pageStatusCode);
     }
     throw new Error(`Unexpected Confluence request: ${url}`);
@@ -147,7 +151,11 @@ function request({
   cursor,
 } = {}) {
   return {
-    payload: { decisionId, status, reason, reviewerAccountId, sourceVersion, limit, cursor },
+    payload: {
+      decisionId, status, reason, reviewerAccountId, sourceVersion, limit, cursor,
+      sourceDigest: 'f'.repeat(64), pageAuthorAccountId: 'forged-page-author',
+      currentVersionAuthorAccountId: 'forged-version-author', reviewerIndependent: false,
+    },
     context: accountId
       ? { accountId, ...(accountType ? { accountType } : {}) }
       : accountType
@@ -164,8 +172,10 @@ beforeEach(() => {
   mockState.pageStatus = 'current';
   mockState.pageStatusCode = 200;
   mockState.pageTitle = 'Decision: Authentication Provider';
-  mockState.pageBody = '<p>Use Vendor A as the authentication provider.</p>';
-  mockState.operations = [{ operation: 'update', targetType: 'page' }];
+    mockState.pageBody = '<p>Use Vendor A as the authentication provider.</p>';
+    mockState.pageAuthorId = 'source-page-author';
+    mockState.versionAuthorId = 'current-version-author';
+    mockState.operations = [{ operation: 'update', targetType: 'page' }];
   mockState.operationsStatus = 200;
   mockState.failTransaction = false;
   mockState.throwAfterCommit = false;
@@ -201,10 +211,40 @@ describe('actual Forge decision-review resolvers', () => {
     expect(result).toMatchObject({ ok: true, decisionId: '5144577', status: 'approved', sourceVersion: 7, revision: 1 });
     expect(current.reviewerAccountId).toBe('trusted-atlassian-account');
     expect(current.reviewerAccountId).not.toBe('forged-client-reviewer');
+    expect(current.schemaVersion).toBe(3);
     expect(current.sourceVersion).toBe(7);
+    expect(current.sourceDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(current.sourceDigest).not.toBe('f'.repeat(64));
+    expect(current.pageAuthorAccountId).toBe('source-page-author');
+    expect(current.currentVersionAuthorAccountId).toBe('current-version-author');
+    expect(current.reviewerIndependent).toBe(true);
     expect(events).toHaveLength(1);
     expect(events[0].eventId).toBe(current.eventId);
     expect(mockRequestConfluence).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a reviewer who authored the Confluence page', async () => {
+    await expect(handler.setDecisionReview(request({ accountId: 'source-page-author' })))
+      .rejects.toThrow(/REVIEWER_NOT_INDEPENDENT/);
+    expect(mockStorage['decision-review-current'].size).toBe(0);
+    expect(mockStorage['decision-review-event'].size).toBe(0);
+  });
+
+  it('rejects a reviewer who authored the current Confluence version', async () => {
+    await expect(handler.setDecisionReview(request({ accountId: 'current-version-author' })))
+      .rejects.toThrow(/REVIEWER_NOT_INDEPENDENT/);
+    expect(mockStorage['decision-review-current'].size).toBe(0);
+    expect(mockStorage['decision-review-event'].size).toBe(0);
+  });
+
+  it('fails closed when either Confluence author identity is missing', async () => {
+    mockState.pageAuthorId = '';
+    await expect(handler.setDecisionReview(request())).rejects.toThrow(/REVIEWER_INDEPENDENCE_UNVERIFIED/);
+    mockState.pageAuthorId = 'source-page-author';
+    mockState.versionAuthorId = '';
+    await expect(handler.setDecisionReview(request())).rejects.toThrow(/REVIEWER_INDEPENDENCE_UNVERIFIED/);
+    expect(mockStorage['decision-review-current'].size).toBe(0);
+    expect(mockStorage['decision-review-event'].size).toBe(0);
   });
 
   it('fails closed when the user does not have page update permission', async () => {
@@ -304,11 +344,26 @@ describe('actual Forge decision-review resolvers', () => {
     await handler.setDecisionReview(request({ status: 'rejected', reason: 'The risk review identified unresolved security requirements.' }));
     const firstPage = await handler.getDecisionReviewHistory(request({ limit: 2 }));
     expect(firstPage.events.map((event) => event.revision)).toEqual([3, 2]);
-    expect(firstPage.events[0].reviewerAccountId).toBe('trusted-atlassian-account');
+    expect(firstPage.events[0].reviewerLabel).toBe('Independent reviewer');
+    expect(firstPage.events[0].reviewerAccountId).toBeUndefined();
     expect(firstPage.hasMore).toBe(true);
     const secondPage = await handler.getDecisionReviewHistory(request({ limit: 2, cursor: firstPage.nextCursor }));
     expect(secondPage.events.map((event) => event.revision)).toEqual([1]);
     expect(secondPage.hasMore).toBe(false);
+  });
+
+  it('retains V2 history but labels it as unverified legacy review', async () => {
+    mockStorage['decision-review-event'].set('5144577:legacy-event', {
+      schemaVersion: 2, decisionId: '5144577', status: 'approved',
+      reviewerAccountId: 'legacy-reviewer-account', sourceVersion: 7,
+      reason: 'Legacy approval retained for audit history only.',
+      eventId: 'legacy-event', reviewedAt: '2026-11-26T12:00:00.000Z', revision: 1,
+    });
+    const history = await handler.getDecisionReviewHistory(request());
+    expect(history.events).toHaveLength(1);
+    expect(history.events[0].status).toBe('LEGACY_REVIEW_UNVERIFIED');
+    expect(history.events[0].legacyStatus).toBe('approved');
+    expect(history.events[0].reviewerAccountId).toBeUndefined();
   });
 
   it('does not expose history when the current user cannot view the source page', async () => {

@@ -1,16 +1,20 @@
 import Resolver from '@forge/resolver';
 import api, { route } from '@forge/api';
 import { kvs, Filter, FilterConditions, Sort } from '@forge/kvs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mapJiraIssueToWorkItem } from '../packages/domain/dist/jira-adapter.js';
+import { isValidDecisionReviewRecord } from '../packages/domain/dist/review-governance.js';
 import {
-  createDecisionReviewRecord,
-  effectiveDecisionReviewStatus,
-  isValidDecisionReviewRecord,
-  validateDecisionReviewCommand,
-} from '../packages/domain/dist/review-governance.js';
+  canonicalizeDecisionSource,
+  createDecisionReviewRecordV3,
+  evaluateDecisionReviewV3,
+  isValidDecisionReviewRecordV3,
+  REVIEWER_INDEPENDENCE_POLICY_V3,
+  validateDecisionReviewCommandV3,
+} from '../packages/domain/dist/review-governance-v3.js';
 import { resolveDecisionLifecycle } from '../packages/domain/dist/decision-lifecycle.js';
 import { extractClaims, detectFlags } from '../packages/domain/dist/supersession.js';
+import { extractDeclaredDecisionStatus } from '../packages/domain/dist/declared-status.js';
 import { isDecisionCandidate } from '../packages/domain/dist/candidate-filter.js';
 import {
   buildDecisionGraph,
@@ -84,29 +88,404 @@ function storageToText(html = '') {
     .trim();
 }
 
+function normalizeEvidenceLocatorText(value = '') {
+  return String(value ?? '')
+    .normalize('NFKC')
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+// Confluence storage is structured HTML/XML, not a line-oriented source file.
+// Return a stable block number and heading path instead of inventing line numbers.
+function locateConfluenceClaimSource(storageBody = '', claim = {}) {
+  const target = String(claim.quotedText ?? claim.value ?? '').trim();
+  const targetNormalised = normalizeEvidenceLocatorText(target);
+  const blockPattern = /<(h[1-6]|p|li|td|th)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
+  const headingPath = [];
+  let blockIndex = 0;
+  let match;
+
+  while ((match = blockPattern.exec(String(storageBody ?? ''))) !== null) {
+    blockIndex += 1;
+    const element = String(match[1] ?? '').toLowerCase();
+    const blockText = storageToText(match[2] ?? '');
+    if (!blockText) continue;
+
+    if (/^h[1-6]$/.test(element)) {
+      const level = Number(element.slice(1));
+      headingPath[level - 1] = blockText;
+      headingPath.length = level;
+      continue;
+    }
+
+    const normalisedBlock = normalizeEvidenceLocatorText(blockText);
+    const exactQuoteFound = target && blockText.toLocaleLowerCase().includes(target.toLocaleLowerCase());
+    const normalisedQuoteFound = targetNormalised && normalisedBlock.includes(targetNormalised);
+
+    if (exactQuoteFound || normalisedQuoteFound) {
+      return {
+        found: true,
+        element,
+        blockIndex,
+        sectionPath: headingPath.filter(Boolean).join(' > ') || null,
+        matchedQuote: target || null,
+        exactBlockText: blockText,
+        matchMode: exactQuoteFound ? 'exact' : 'normalised',
+      };
+    }
+  }
+
+  return {
+    found: false,
+    element: null,
+    blockIndex: null,
+    sectionPath: null,
+    matchedQuote: target || null,
+    exactBlockText: null,
+    matchMode: 'not-located-in-returned-storage-body',
+  };
+}
+
+function getJiraEvidenceSourceText(workItem, evidence) {
+  if (!workItem || !evidence) return '';
+  const field = String(evidence.sourceField ?? '').toLowerCase();
+  const claim = String(evidence.claimText ?? '').trim();
+  if (field === 'summary') return String(workItem.summary ?? '');
+  if (field === 'description') return String(workItem.description ?? '');
+  if (field === 'comment') {
+    const comments = Array.isArray(workItem.comments) ? workItem.comments : [];
+    return comments.find((value) => normalizeEvidenceLocatorText(value).includes(normalizeEvidenceLocatorText(claim))) ?? '';
+  }
+  if (field === 'label') {
+    const labels = Array.isArray(workItem.labels) ? workItem.labels : [];
+    return labels.find((value) => normalizeEvidenceLocatorText(value).includes(normalizeEvidenceLocatorText(claim))) ?? '';
+  }
+  return '';
+}
+
+function buildJiraEvidenceProvenance(evidence, workItem) {
+  const sourceField = String(evidence?.sourceField ?? 'unknown');
+  if (sourceField === 'explicit-reference') {
+    return {
+      ...evidence,
+      exactQuote: null,
+      sourceExcerpt: evidence?.excerpt ?? null,
+      sourceLocator: {
+        type: 'structured-decision-reference',
+        sourceField,
+        decisionReference: evidence?.claimText ?? null,
+      },
+    };
+  }
+
+  const sourceText = getJiraEvidenceSourceText(workItem, evidence);
+  const claimText = String(evidence?.claimText ?? '').trim();
+  const rawIndex = claimText ? sourceText.toLocaleLowerCase().indexOf(claimText.toLocaleLowerCase()) : -1;
+
+  if (!sourceText) {
+    return {
+      ...evidence,
+      exactQuote: null,
+      sourceExcerpt: evidence?.excerpt ?? null,
+      sourceLocator: { type: 'field-match', sourceField, located: false },
+    };
+  }
+
+  if (rawIndex < 0) {
+    return {
+      ...evidence,
+      exactQuote: null,
+      sourceExcerpt: evidence?.excerpt ?? sourceText.slice(0, 500),
+      sourceLocator: {
+        type: 'field-match',
+        sourceField,
+        located: true,
+        matchMode: 'normalised',
+        characterStart: null,
+        characterEnd: null,
+      },
+    };
+  }
+
+  const rawEnd = rawIndex + claimText.length;
+  const leftBoundaries = [
+    sourceText.lastIndexOf('\n', rawIndex),
+    sourceText.lastIndexOf('. ', rawIndex),
+    sourceText.lastIndexOf('! ', rawIndex),
+    sourceText.lastIndexOf('? ', rawIndex),
+  ];
+  const start = Math.max(0, ...leftBoundaries.map((value) => value < 0 ? 0 : value + 1));
+  const rightCandidates = ['\n', '. ', '! ', '? ']
+    .map((token) => sourceText.indexOf(token, rawEnd))
+    .filter((value) => value >= 0);
+  const end = rightCandidates.length ? Math.min(...rightCandidates) + 1 : Math.min(sourceText.length, rawEnd + 320);
+
+  return {
+    ...evidence,
+    exactQuote: sourceText.slice(rawIndex, rawEnd),
+    sourceExcerpt: sourceText.slice(start, Math.max(rawEnd, end)).trim(),
+    sourceLocator: {
+      type: 'jira-field',
+      sourceField,
+      located: true,
+      matchMode: 'exact',
+      characterStart: rawIndex,
+      characterEnd: rawEnd,
+    },
+  };
+}
+
 async function searchConfluenceDecisions() {
   const cql = 'type=page AND text ~ "decision" ORDER BY lastmodified DESC';
-  const response = await api.asUser().requestConfluence(
-    route`/wiki/rest/api/content/search?cql=${cql}&limit=50&expand=body.storage,version,space`
-  );
+  const REQUESTED_LIMIT = 50;
+  const MAX_SCANNED = 500;
+  const MAX_PAGES = 25;
+  const EXPAND = 'body.storage,version,space';
+  const SEARCH_PATH = '/wiki/rest/api/content/search';
 
-  if (response.status === 401 || response.status === 403) {
-    throw new Error('Confluence access denied. Check the current user\'s page permissions and the app scopes.');
-  }
-  if (response.status === 404) {
-    throw new Error('Confluence is unavailable to this installation. Confirm that Confluence is installed on this site.');
-  }
-  if (!response.ok) {
-    throw new Error(`Confluence search failed with HTTP ${response.status}.`);
+  const seenPageIds = new Set();
+  const seenContinuationKeys = new Set();
+  const uniquePages = [];
+
+  let requestPath = route`/wiki/rest/api/content/search?cql=${cql}&limit=${REQUESTED_LIMIT}&expand=${EXPAND}`;
+  let baseUrl = '';
+  let scannedCount = 0;
+  let pageCount = 0;
+  let duplicateCount = 0;
+  let reportedTotalCount = null;
+  let truncationReason = '';
+
+  function getSafeContinuation(nextLink) {
+    try {
+      if (typeof nextLink !== 'string' || !nextLink.trim() || !baseUrl) {
+        return null;
+      }
+
+      const base = new URL(baseUrl);
+      if (
+        base.protocol !== 'https:' ||
+        !base.hostname ||
+        base.username ||
+        base.password ||
+        base.search ||
+        base.hash
+      ) {
+        return null;
+      }
+
+      const raw = nextLink.trim();
+      if (raw.includes('\\') || raw.startsWith('//')) return null;
+
+      const basePath = base.pathname.replace(/\/+$/, '');
+      let nextUrl;
+
+      if (/^https:\/\//i.test(raw)) {
+        nextUrl = new URL(raw);
+      } else if (raw.startsWith('/wiki/rest/api/content/search')) {
+        nextUrl = new URL(raw, base.origin);
+      } else if (raw.startsWith('/rest/api/content/search')) {
+        nextUrl = new URL(`${basePath}${raw}`, base.origin);
+      } else if (raw.startsWith('?')) {
+        nextUrl = new URL(`${basePath}/rest/api/content/search${raw}`, base.origin);
+      } else {
+        return null;
+      }
+
+      if (
+        nextUrl.protocol !== 'https:' ||
+        nextUrl.origin !== base.origin ||
+        nextUrl.username ||
+        nextUrl.password ||
+        nextUrl.hash
+      ) {
+        return null;
+      }
+
+      let decodedPath;
+      try {
+        decodedPath = decodeURIComponent(nextUrl.pathname);
+      } catch {
+        return null;
+      }
+
+      const allowedPaths = new Set([
+        SEARCH_PATH,
+        '/rest/api/content/search',
+        `${basePath}/rest/api/content/search`,
+      ]);
+      if (!allowedPaths.has(decodedPath)) return null;
+
+      const params = new URLSearchParams(nextUrl.search);
+      const allowedParameters = new Set(['cql', 'limit', 'expand', 'start', 'cursor']);
+      const parameterCounts = new Map();
+
+      for (const [key] of params) {
+        if (!allowedParameters.has(key)) return null;
+        parameterCounts.set(key, (parameterCounts.get(key) ?? 0) + 1);
+      }
+
+      if ([...parameterCounts.values()].some((count) => count !== 1)) return null;
+      if (params.get('cql') !== cql) return null;
+      if (params.get('limit') !== String(REQUESTED_LIMIT)) return null;
+      if (params.has('expand') && params.get('expand') !== EXPAND) return null;
+
+      const hasCursor = params.has('cursor');
+      const hasStart = params.has('start');
+      if (hasCursor === hasStart) return null;
+
+      if (hasCursor) {
+        const cursor = params.get('cursor');
+        if (!cursor || cursor.length > 8192) return null;
+        return {
+          kind: 'cursor',
+          token: cursor,
+          key: `${base.origin}|cursor|${cursor}`,
+        };
+      }
+
+      const startValue = params.get('start');
+      if (!/^\d+$/.test(startValue ?? '')) return null;
+      const startNumber = Number(startValue);
+      if (!Number.isSafeInteger(startNumber) || startNumber < 0) return null;
+
+      return {
+        kind: 'start',
+        token: String(startNumber),
+        key: `${base.origin}|start|${startNumber}`,
+      };
+    } catch {
+      return null;
+    }
   }
 
-  const data = await response.json();
-  const pages = Array.isArray(data.results) ? data.results : [];
-  const baseUrl = data._links?.base ?? '';
+  function buildContinuationRoute(continuation) {
+    if (continuation.kind === 'cursor') {
+      return route`/wiki/rest/api/content/search?cql=${cql}&limit=${REQUESTED_LIMIT}&expand=${EXPAND}&cursor=${continuation.token}`;
+    }
+    return route`/wiki/rest/api/content/search?cql=${cql}&limit=${REQUESTED_LIMIT}&expand=${EXPAND}&start=${continuation.token}`;
+  }
 
-  const candidates = pages.flatMap((page) => {
+  function assertSuccessfulResponse(response) {
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(
+        'Confluence access denied. Check the current user\'s page permissions and the app scopes.'
+      );
+    }
+    if (response.status === 404) {
+      throw new Error(
+        'Confluence is unavailable to this installation. Confirm that Confluence is installed on this site.'
+      );
+    }
+    if (response.status === 429) {
+      const retryAfter = response.headers?.get?.('Retry-After');
+      throw new Error(
+        `Confluence search is rate limited (HTTP 429).${retryAfter ? ` Retry-After: ${retryAfter}.` : ' Retry later.'}`
+      );
+    }
+    if (response.status >= 500) {
+      throw new Error(`Confluence search is temporarily unavailable (HTTP ${response.status}).`);
+    }
+    if (!response.ok) {
+      throw new Error(`Confluence search failed with HTTP ${response.status}.`);
+    }
+  }
+
+  while (pageCount < MAX_PAGES && scannedCount < MAX_SCANNED) {
+    const response = await api.asUser().requestConfluence(requestPath);
+    assertSuccessfulResponse(response);
+
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      throw new Error('Confluence search returned an unreadable response.');
+    }
+
+    if (!data || !Array.isArray(data.results)) {
+      throw new Error('Confluence search returned an invalid response: results must be an array.');
+    }
+
+    pageCount += 1;
+    if (pageCount === 1) {
+      baseUrl = data._links?.base ?? '';
+      reportedTotalCount = Number.isSafeInteger(data.totalSize) ? data.totalSize : null;
+    }
+
+    const remainingCapacity = MAX_SCANNED - scannedCount;
+    const batch = data.results.slice(0, remainingCapacity);
+    scannedCount += batch.length;
+
+    for (const page of batch) {
+      const pageId = String(page?.id ?? '').trim();
+      if (!pageId) continue;
+      if (seenPageIds.has(pageId)) {
+        duplicateCount += 1;
+        continue;
+      }
+      seenPageIds.add(pageId);
+      uniquePages.push(page);
+    }
+
+    if (data.results.length > batch.length) {
+      truncationReason = `the ${MAX_SCANNED}-result safety cap was reached`;
+      break;
+    }
+
+    const nextLink = data._links?.next;
+    if (nextLink === undefined || nextLink === null) break;
+    if (nextLink == null || (typeof nextLink === 'string' && !nextLink.trim())) {
+      break;
+    }
+    if (typeof nextLink !== 'string') {
+      truncationReason = 'Confluence returned a malformed pagination link';
+      break;
+    }
+
+    if (scannedCount >= MAX_SCANNED) {
+      truncationReason = `the ${MAX_SCANNED}-result safety cap was reached`;
+      break;
+    }
+    if (pageCount >= MAX_PAGES) {
+      truncationReason = `the ${MAX_PAGES}-page request safety cap was reached`;
+      break;
+    }
+
+    const continuation = getSafeContinuation(nextLink);
+    if (!continuation) {
+      truncationReason = 'Confluence returned an invalid or non-Confluence continuation link';
+      break;
+    }
+    if (seenContinuationKeys.has(continuation.key)) {
+      truncationReason = 'Confluence repeated a pagination link, so discovery stopped to prevent a loop';
+      break;
+    }
+
+    seenContinuationKeys.add(continuation.key);
+    requestPath = buildContinuationRoute(continuation);
+  }
+
+  const candidates = uniquePages.flatMap((page) => {
     const title = page.title ?? 'Untitled decision page';
-    const body = storageToText(page.body?.storage?.value ?? '');
+    const rawStorageBody =
+      typeof page.body?.storage?.value === 'string' ? page.body.storage.value : null;
+    const body = storageToText(rawStorageBody ?? '');
+    let sourceDigest = null;
+
+    try {
+      const canonicalSource = canonicalizeDecisionSource({
+        pageId: String(page.id ?? ''),
+        sourceVersion: page.version?.number,
+        title: String(page.title ?? ''),
+        spaceId: String(page.spaceId ?? page.space?.id ?? ''),
+        storageBody: rawStorageBody,
+      });
+      sourceDigest = createHash('sha256').update(canonicalSource, 'utf8').digest('hex');
+    } catch {
+      // Missing source fields remain explicitly unverified; never hash a preview.
+    }
+
     const text = `${title}\n${body}`.trim();
     const decision = {
       id: `confluence-${page.id}`,
@@ -122,9 +501,7 @@ async function searchConfluenceDecisions() {
     const claims = extractClaims(decision);
     if (!isDecisionCandidate(title, text, claims)) return [];
 
-    const statusMatch = text.match(
-      /(?:^|\n)\s*status\s*[:\-]\s*(active|approved|proposed|superseded|retired|revoked|reversed)\b/im
-    );
+    const declaredStatus = extractDeclaredDecisionStatus(text);
 
     return [{
       id: String(page.id),
@@ -133,28 +510,56 @@ async function searchConfluenceDecisions() {
       spaceKey: page.space?.key ?? 'Unknown space',
       updatedAt: page.version?.when ?? null,
       sourceVersion: Number.isSafeInteger(page.version?.number) ? page.version.number : null,
+      sourceDigest,
+      sourceFingerprintAvailable: Boolean(sourceDigest),
       preview: body.slice(0, 600),
-      declaredStatus: statusMatch ? statusMatch[1].toLowerCase() : 'unspecified',
-      supersedes: [...text.matchAll(/(?:^|\n)\s*supersedes(?:\s+decision)?\s*[:#-]\s*(?:page\s*)?(\d+)\b/gim)].map((match) => String(match[1])),
-      supersededById: text.match(/(?:^|\n)\s*superseded\s+by\s*[:#-]\s*(?:page\s*)?(\d+)\b/im)?.[1] ?? null,
+      declaredStatus,
+      supersedes: [
+        ...text.matchAll(
+          /(?:^|\n)\s*supersedes(?:\s+decision)?\s*[:#-]\s*(?:page\s*)?(\d+)\b/gim
+        ),
+      ].map((match) => String(match[1])),
+      supersededById:
+        text.match(/(?:^|\n)\s*superseded\s+by\s*[:#-]\s*(?:page\s*)?(\d+)\b/im)?.[1] ?? null,
       claims: claims.map((claim) => ({
         id: claim.id,
         kind: claim.kind,
         value: claim.value,
         quotedText: claim.quotedText,
         confidence: claim.confidence,
+        sourceLocator: locateConfluenceClaimSource(page.body?.storage?.value ?? '', claim),
       })),
       reviewStatus: 'needs-review',
       reviewedAt: null,
     }];
   });
 
+  const candidateCount = candidates.length;
+  const searchTruncated = Boolean(truncationReason);
+  const coverageSummary =
+    `Scanned ${scannedCount} result records across ${pageCount} request(s), ` +
+    `identified ${uniquePages.length} unique pages and ${candidateCount} decision candidates` +
+    (duplicateCount ? `; skipped ${duplicateCount} duplicate record(s)` : '');
+  const coverageNote = searchTruncated
+    ? `${coverageSummary}. Discovery stopped early because ${truncationReason}. More results may exist.`
+    : candidateCount === 0
+      ? `${coverageSummary}. Search completed; no decision candidates matched the query.`
+      : `${coverageSummary}. Search completed without reaching the pagination cap.`;
+
   return {
     source: 'Confluence',
     query: cql,
-    limit: 50,
-    scannedCount: pages.length,
-    count: candidates.length,
+    limit: REQUESTED_LIMIT,
+    requestedLimit: REQUESTED_LIMIT,
+    pageCount,
+    scannedCount,
+    uniquePageCount: uniquePages.length,
+    duplicateCount,
+    reportedTotalCount,
+    count: candidateCount,
+    candidateCount,
+    searchTruncated,
+    coverageNote,
     pages: candidates,
   };
 }
@@ -358,23 +763,21 @@ async function attachReviewStatuses(pages) {
   return Promise.all(pages.map(async (page) => {
     const decisionId = String(page.id);
     const record = await readCurrentDecisionReview(decisionId);
-    const validRecord = isValidDecisionReviewRecord(record, decisionId);
-
+    const evaluation = evaluateDecisionReviewV3(
+      record, page.sourceVersion, page.sourceDigest, decisionId
+    );
+    const validV3Record = isValidDecisionReviewRecordV3(record, decisionId);
+    const validV2Record = isValidDecisionReviewRecord(record, decisionId);
     return {
       ...page,
-      reviewStatus: effectiveDecisionReviewStatus(
-        record,
-        page.sourceVersion,
-        decisionId
-      ),
-      reviewedAt: validRecord ? record.reviewedAt : null,
-      reviewSourceVersion: validRecord ? record.sourceVersion : null,
-      staleApproval: Boolean(
-        validRecord &&
-        record.status === 'approved' &&
-        Number.isSafeInteger(page.sourceVersion) &&
-        record.sourceVersion !== page.sourceVersion
-      ),
+      reviewStatus: evaluation.status,
+      reviewTrustState: evaluation.trustState,
+      sourceVersionMatch: evaluation.sourceVersionMatch,
+      sourceDigestMatch: evaluation.sourceDigestMatch,
+      reviewerIndependenceKnown: evaluation.independenceKnown,
+      reviewedAt: validV3Record || validV2Record ? record.reviewedAt : null,
+      reviewSourceVersion: validV3Record || validV2Record ? record.sourceVersion : null,
+      staleApproval: evaluation.staleApproval,
     };
   }));
 }
@@ -449,6 +852,32 @@ async function getConfluencePageForCurrentUser(decisionId, { requireEdit = false
     throw new Error('Confluence did not return a verifiable current page version.');
   }
 
+  const rawStorageBody = typeof page?.body?.storage?.value === 'string'
+    ? page.body.storage.value
+    : null;
+  const spaceId = String(page?.spaceId ?? page?.space?.id ?? '').trim();
+  const pageAuthorAccountId = typeof page?.authorId === 'string' ? page.authorId.trim() : '';
+  const currentVersionAuthorAccountId = typeof page?.version?.authorId === 'string'
+    ? page.version.authorId.trim()
+    : '';
+  let sourceDigest = null;
+  try {
+    const canonicalSource = canonicalizeDecisionSource({
+      pageId: decisionId, sourceVersion, title: String(page?.title ?? ''),
+      spaceId, storageBody: rawStorageBody,
+    });
+    sourceDigest = createHash('sha256').update(canonicalSource, 'utf8').digest('hex');
+  } catch {
+    // The complete source identity is mandatory for a new review.
+  }
+
+  if (requireEdit && (!pageAuthorAccountId || !currentVersionAuthorAccountId)) {
+    throw new Error('REVIEWER_INDEPENDENCE_UNVERIFIED: Confluence did not return both the page author and current-version author. Confirm the page response includes authorId and version.authorId.');
+  }
+  if (requireEdit && !sourceDigest) {
+    throw new Error('SOURCE_FINGERPRINT_UNAVAILABLE: Confluence did not return the complete storage body, title, space ID and source version required to fingerprint this page.');
+  }
+
   if (requireEdit) {
     const operationsResponse = await api.asUser().requestConfluence(
       route`/wiki/api/v2/pages/${decisionId}/operations`
@@ -484,13 +913,40 @@ async function getConfluencePageForCurrentUser(decisionId, { requireEdit = false
     }
   }
 
-  return { page, sourceVersion };
+  return { page, sourceVersion, sourceDigest, pageAuthorAccountId, currentVersionAuthorAccountId };
 }
 
 async function attachReviewStatusesToDiscovery(discovery) {
   return {
     ...discovery,
     pages: await attachReviewStatuses(discovery.pages),
+  };
+}
+function toConfluenceCoverage(discovery) {
+  const source = discovery && typeof discovery === 'object' ? discovery : {};
+  const requestedLimit = Number.isSafeInteger(source.requestedLimit)
+    ? source.requestedLimit
+    : Number.isSafeInteger(source.limit)
+      ? source.limit
+      : null;
+
+  return {
+    status: source.searchTruncated === true ? 'partial' : 'complete',
+    requestedLimit,
+    pageCount: Number.isSafeInteger(source.pageCount) ? source.pageCount : 0,
+    pagesScanned: Number.isSafeInteger(source.scannedCount) ? source.scannedCount : 0,
+    uniquePageCount: Number.isSafeInteger(source.uniquePageCount) ? source.uniquePageCount : null,
+    reportedTotalCount: Number.isSafeInteger(source.reportedTotalCount) ? source.reportedTotalCount : null,
+    candidateCount: Number.isSafeInteger(source.candidateCount)
+      ? source.candidateCount
+      : Number.isSafeInteger(source.count)
+        ? source.count
+        : 0,
+    duplicateCount: Number.isSafeInteger(source.duplicateCount) ? source.duplicateCount : 0,
+    searchTruncated: source.searchTruncated === true,
+    coverageNote: typeof source.coverageNote === 'string'
+      ? source.coverageNote
+      : 'Confluence coverage metadata is unavailable.',
   };
 }
 
@@ -622,6 +1078,13 @@ resolver.define('getDecisionGraph', async () => {
   return {
     ...discovery,
     pages,
+    sourceCoverage: {
+      confluence: toConfluenceCoverage(discovery),
+      jira: {
+        searchTruncated: jiraResult.truncated === true,
+        issueCount: workItems.length,
+      },
+    },
     jira: {
       issueCount: workItems.length,
       matchedIssueCount: directMatchedIssueCount,
@@ -700,6 +1163,7 @@ resolver.define('diagnoseJiraIssue', async (req) => {
 
     return {
       found: false,
+      sourceCoverage: { confluence: toConfluenceCoverage(discovery) },
       issueKey,
       httpStatus: response.status,
       message,
@@ -752,6 +1216,7 @@ resolver.define('diagnoseJiraIssue', async (req) => {
 
   return {
     found: true,
+      sourceCoverage: { confluence: toConfluenceCoverage(discovery) },
     issueKey,
     httpStatus: response.status,
     retrievalMode,
@@ -790,24 +1255,27 @@ resolver.define('setDecisionReview', async (req) => {
     throw new Error('A valid Confluence page ID is required.');
   }
 
-  const { sourceVersion } = await getConfluencePageForCurrentUser(decisionId, {
-    requireEdit: true,
-  });
+  const { sourceVersion, sourceDigest, pageAuthorAccountId, currentVersionAuthorAccountId } =
+    await getConfluencePageForCurrentUser(decisionId, { requireEdit: true });
 
-  const command = validateDecisionReviewCommand({
-    decisionId,
-    status: payload.status,
-    reviewerAccountId,
-    sourceVersion,
+  const reviewerIndependent = reviewerAccountId !== pageAuthorAccountId && reviewerAccountId !== currentVersionAuthorAccountId;
+  if (!reviewerIndependent && (payload.status === 'approved' || payload.status === 'rejected')) {
+    throw new Error('REVIEWER_NOT_INDEPENDENT: The reviewer must be a different Atlassian account from both the page author and the author of the current version.');
+  }
+
+  const command = validateDecisionReviewCommandV3({
+    decisionId, status: payload.status, reviewerAccountId, sourceVersion, sourceDigest,
+    pageAuthorAccountId, currentVersionAuthorAccountId, reviewerIndependent,
+    independencePolicy: REVIEWER_INDEPENDENCE_POLICY_V3,
     reason: typeof payload.reason === 'string' ? payload.reason : '',
   });
 
   const currentEntity = kvs.entity(CURRENT_REVIEW_ENTITY);
   const currentRecord = await currentEntity.get(decisionId);
   if (
-    currentRecord !== undefined &&
-    currentRecord !== null &&
-    !isValidDecisionReviewRecord(currentRecord, decisionId)
+    currentRecord !== undefined && currentRecord !== null &&
+    !isValidDecisionReviewRecord(currentRecord, decisionId) &&
+    !isValidDecisionReviewRecordV3(currentRecord, decisionId)
   ) {
     throw new Error('The current review record is malformed. No new review was saved.');
   }
@@ -822,7 +1290,7 @@ resolver.define('setDecisionReview', async (req) => {
     throw new Error('The review revision is invalid or has reached its storage limit.');
   }
 
-  const record = createDecisionReviewRecord(command, {
+  const record = createDecisionReviewRecordV3(command, {
     eventId: randomUUID(),
     reviewedAt: new Date().toISOString(),
     revision: expectedRevision + 1,
@@ -838,6 +1306,8 @@ resolver.define('setDecisionReview', async (req) => {
     decisionId,
     status: record.status,
     sourceVersion: record.sourceVersion,
+    sourceDigest: record.sourceDigest,
+    reviewerIndependent: record.reviewerIndependent,
     reviewedAt: record.reviewedAt,
     revision: record.revision,
     eventId: record.eventId,
@@ -923,19 +1393,27 @@ resolver.define('getDecisionReviewHistory', async (req) => {
   if (cursor) query = query.cursor(cursor);
 
   const page = await query.getMany();
-  const events = (page.results ?? [])
-    .map((entry) => entry?.value)
-    .filter((record) => isValidDecisionReviewRecord(record, decisionId))
-    .map((record) => ({
-      decisionId: record.decisionId,
-      status: record.status,
-      reviewerAccountId: record.reviewerAccountId,
-      sourceVersion: record.sourceVersion,
-      reason: record.reason,
-      eventId: record.eventId,
-      reviewedAt: record.reviewedAt,
-      revision: record.revision,
-    }));
+  const events = (page.results ?? []).flatMap((entry) => {
+    const record = entry?.value;
+    if (isValidDecisionReviewRecordV3(record, decisionId)) {
+      return [{
+        decisionId: record.decisionId, status: record.status,
+        reviewerLabel: record.reviewerIndependent ? 'Independent reviewer' : 'Authenticated reviewer; not independent', sourceVersion: record.sourceVersion,
+        sourceDigest: record.sourceDigest, reviewerIndependent: record.reviewerIndependent,
+        reason: record.reason, eventId: record.eventId,
+        reviewedAt: record.reviewedAt, revision: record.revision,
+      }];
+    }
+    if (isValidDecisionReviewRecord(record, decisionId)) {
+      return [{
+        decisionId: record.decisionId, status: 'LEGACY_REVIEW_UNVERIFIED',
+        legacyStatus: record.status, reviewerLabel: 'Legacy review; independence unverified',
+        sourceVersion: record.sourceVersion, reason: record.reason,
+        eventId: record.eventId, reviewedAt: record.reviewedAt, revision: record.revision,
+      }];
+    }
+    return [];
+  });
 
   return {
     ok: true,
@@ -1273,7 +1751,363 @@ export async function checkDecisionValidity(payload = {}, actionContext = {}) {
     sourceCoverage: {
       confluencePagesScanned: discovery.scannedCount,
       decisionCandidates: discovery.count,
+      confluence: toConfluenceCoverage(discovery),
     },
   };
 }
+
+// -----------------------------------------------------------------------------
+// Read-only Rovo/MCP action surface. All actions reuse the same permission,
+// source-fingerprint, review-trust and graph logic as the Command Center.
+// -----------------------------------------------------------------------------
+function requireMcpDecisionId(value, actionName) {
+  const decisionId = typeof value === 'string' ? value.trim() : String(value ?? '').trim();
+  if (!/^\d{1,30}$/.test(decisionId)) {
+    throw new Error(`${actionName} requires a numeric Confluence decision page ID.`);
+  }
+  return decisionId;
+}
+
+function toMcpSourceCoverage(discovery) {
+  return {
+    scannedCount: discovery.scannedCount ?? 0,
+    uniquePageCount: discovery.uniquePageCount ?? 0,
+    candidateCount: discovery.candidateCount ?? discovery.count ?? 0,
+    pageCount: discovery.pageCount ?? 0,
+    duplicateCount: discovery.duplicateCount ?? 0,
+    reportedTotalCount: discovery.reportedTotalCount ?? null,
+    searchTruncated: Boolean(discovery.searchTruncated),
+    coverageNote: discovery.coverageNote ?? 'Confluence coverage metadata is unavailable.',
+  };
+}
+
+async function loadMcpDecisionSource(decisionId) {
+  const source = await getConfluencePageForCurrentUser(decisionId);
+  const page = source.page;
+  const rawStorageBody = typeof page?.body?.storage?.value === 'string'
+    ? page.body.storage.value
+    : null;
+  if (rawStorageBody === null) {
+    throw new Error('The complete Confluence storage body is unavailable; source evidence cannot be fingerprinted.');
+  }
+
+  const title = String(page?.title ?? '').trim();
+  const body = storageToText(rawStorageBody);
+  const decision = {
+    id: `confluence-${decisionId}`,
+    sourceType: 'confluence-page',
+    sourceUrl: '',
+    title,
+    text: `${title}\n${body}`.trim(),
+    status: 'proposed',
+    claims: [],
+    createdAt: page?.version?.when ?? '',
+  };
+  const claims = extractClaims(decision);
+  const record = await readCurrentDecisionReview(decisionId);
+  const evaluation = evaluateDecisionReviewV3(
+    record,
+    source.sourceVersion,
+    source.sourceDigest,
+    decisionId
+  );
+
+  return { source, page, title, body, claims, record, evaluation };
+}
+
+export async function searchDecisionRegister(payload = {}) {
+  const discovery = await searchConfluenceDecisions();
+  const reviewed = await attachReviewStatusesToDiscovery(discovery);
+  const query = String(payload?.query ?? '').trim().toLocaleLowerCase();
+  const requestedLimit = Number(payload?.limit);
+  const limit = Number.isSafeInteger(requestedLimit)
+    ? Math.max(1, Math.min(25, requestedLimit))
+    : 10;
+  const matches = reviewed.pages.filter((page) => {
+    if (!query) return true;
+    const searchable = [
+      page.title,
+      page.spaceKey,
+      page.preview,
+      ...(page.claims ?? []).map((claim) => claim.value),
+    ].join(' ').toLocaleLowerCase();
+    return searchable.includes(query);
+  });
+
+  return {
+    outcome: matches.length ? 'DECISIONS_FOUND' : 'NO_DECISIONS_FOUND',
+    query,
+    count: matches.length,
+    returnedCount: Math.min(matches.length, limit),
+    results: matches.slice(0, limit).map((page) => ({
+      decisionId: String(page.id),
+      title: page.title,
+      spaceKey: page.spaceKey,
+      declaredStatus: page.declaredStatus,
+      reviewStatus: page.reviewStatus,
+      reviewTrustState: page.reviewTrustState,
+      sourceVersion: page.sourceVersion,
+      sourceFingerprintAvailable: Boolean(page.sourceFingerprintAvailable),
+      staleApproval: Boolean(page.staleApproval),
+      claims: (page.claims ?? []).map((claim) => ({ kind: claim.kind, value: claim.value })),
+      sourceUrl: page.url,
+    })),
+    sourceCoverage: toMcpSourceCoverage(discovery),
+    readOnly: true,
+  };
+}
+
+export async function getDecisionEvidence(payload = {}) {
+  const decisionId = requireMcpDecisionId(payload?.decisionId, 'Get decision evidence');
+  const item = await loadMcpDecisionSource(decisionId);
+  return {
+    outcome: 'DECISION_EVIDENCE_RETRIEVED',
+    decisionId,
+    title: item.title,
+    spaceId: String(item.page?.spaceId ?? item.page?.space?.id ?? ''),
+    sourceVersion: item.source.sourceVersion,
+    sourceDigest: item.source.sourceDigest,
+    sourceFingerprintAvailable: Boolean(item.source.sourceDigest),
+    reviewStatus: item.evaluation.status,
+    reviewTrustState: item.evaluation.trustState,
+    sourceVersionMatch: item.evaluation.sourceVersionMatch,
+    sourceDigestMatch: item.evaluation.sourceDigestMatch,
+    reviewerIndependenceKnown: item.evaluation.independenceKnown,
+    staleApproval: item.evaluation.staleApproval,
+    claims: item.claims.map((claim) => ({
+      kind: claim.kind,
+      value: claim.value,
+      quotedText: claim.quotedText,
+      confidence: claim.confidence,
+    })),
+    sourceExcerpt: item.body.slice(0, 1800),
+    excerptTruncated: item.body.length > 1800,
+    readOnly: true,
+  };
+}
+
+export async function getDecisionReviewStatus(payload = {}) {
+  const decisionId = requireMcpDecisionId(payload?.decisionId, 'Get decision review status');
+  const item = await loadMcpDecisionSource(decisionId);
+  return {
+    outcome: 'DECISION_REVIEW_STATUS_RETRIEVED',
+    decisionId,
+    title: item.title,
+    status: item.evaluation.status,
+    trustState: item.evaluation.trustState,
+    sourceVersion: item.source.sourceVersion,
+    sourceVersionMatch: item.evaluation.sourceVersionMatch,
+    sourceDigestMatch: item.evaluation.sourceDigestMatch,
+    reviewerIndependenceKnown: item.evaluation.independenceKnown,
+    staleApproval: item.evaluation.staleApproval,
+    readOnly: true,
+    interpretation: 'A review is authoritative only when reviewer independence and the current source version and fingerprint are verified. Legacy or stale records are not authoritative.',
+  };
+}
+
+export async function getDecisionImpact(payload = {}, actionContext = {}) {
+  const requestedDecisionId = String(
+    payload?.decisionId ?? payload?.decisionPageId ?? payload?.pageId ?? payload?.confluencePageId ?? ''
+  ).trim();
+  if (!/^\d{1,30}$/.test(requestedDecisionId)) {
+    throw new Error('A valid Confluence decision page ID is required.');
+  }
+
+  const jiraContext = payload?.context?.jira ?? actionContext?.jira ?? actionContext?.context?.jira ?? {};
+  const contextUrl = String(jiraContext?.url ?? '');
+  const issueKeyFromUrl = contextUrl.match(/\/browse\/([A-Z][A-Z0-9_]*-\d+)/i)?.[1] ?? '';
+  const requestedIssueKey = String(
+    payload?.issueKey ?? payload?.jiraIssueKey ?? payload?.context?.issueKey ??
+    jiraContext?.issueKey ?? actionContext?.issueKey ?? issueKeyFromUrl ?? ''
+  ).trim().toUpperCase();
+
+  if (requestedIssueKey && !/^[A-Z][A-Z0-9_]*-\d+$/.test(requestedIssueKey)) {
+    throw new Error('The supplied Jira issue key is invalid.');
+  }
+
+  let snapshot;
+
+  // Test harnesses may provide a callable graph function. A real Forge
+  // resolver.getDefinitions() result does not expose resolver names as methods,
+  // so production must build the graph from the same existing backend helpers.
+  if (typeof handler !== 'undefined' && typeof handler?.getDecisionGraph === 'function') {
+    snapshot = await handler.getDecisionGraph(payload, actionContext);
+  } else {
+    const discovery = await searchConfluenceDecisions();
+    const reviewedDiscovery = await attachReviewStatusesToDiscovery(discovery);
+    const pages = applySupersessionRelationships(reviewedDiscovery.pages ?? []);
+
+    const jiraSiteBaseUrl = await getJiraSiteBaseUrl();
+    const jiraResult = await fetchJiraIssuesForDecisions(pages);
+    const decisions = pages.map(toGraphDecision);
+    const workItems = (jiraResult.issues ?? []).map((issue) =>
+      toGraphWorkItem(issue, jiraSiteBaseUrl)
+    );
+    const graph = buildDecisionGraph(decisions, workItems);
+    const impacts = decisions.map((decision) =>
+      calculateBlastRadius(graph, decision.id)
+    );
+    const directlyMatchedIssueCount = new Set(
+      graph.decisionWorkLinks.map((link) => link.workItemKey)
+    ).size;
+
+    snapshot = {
+      ...reviewedDiscovery,
+      pages,
+      jira: {
+        issueCount: workItems.length,
+        matchedIssueCount: directlyMatchedIssueCount,
+        relatedIssueCount: Math.max(0, workItems.length - directlyMatchedIssueCount),
+        searchTermsCount: (jiraResult.searchTerms ?? []).length,
+        searchTruncated: Boolean(jiraResult.truncated),
+        searchMode: jiraResult.searchMode ?? 'Decision-claim Jira search and linked-issue expansion',
+      },
+      graph,
+      impacts,
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
+  const pages = Array.isArray(snapshot?.pages) ? snapshot.pages : [];
+  const page = pages.find((item) => String(item?.id ?? '') === requestedDecisionId) ?? null;
+  const graph = snapshot?.graph ?? null;
+  const graphDecision = graph?.decisions?.find(
+    (item) => String(item?.id ?? '') === requestedDecisionId
+  ) ?? null;
+
+  if (!page && !graphDecision) {
+    return {
+      outcome: 'DECISION_NOT_FOUND_IN_VISIBLE_REGISTER',
+      decisionId: requestedDecisionId,
+      sourceCoverage: snapshot?.sourceCoverage ?? null,
+      confluenceCoverage: toConfluenceCoverage(snapshot),
+      message: 'The requested decision page was not found among the current user-visible decision candidates.',
+      safety: { readOnly: true, jiraModified: false, confluenceModified: false },
+    };
+  }
+
+  if (!graph) {
+    throw new Error('DecisionTrace built no relationship graph for the requested decision.');
+  }
+
+  const allRelationships = (graph.decisionWorkLinks ?? []).filter(
+    (link) => String(link?.decisionId ?? '') === requestedDecisionId
+  );
+  const relationships = requestedIssueKey
+    ? allRelationships.filter(
+        (link) => String(link?.workItemKey ?? '').toUpperCase() === requestedIssueKey
+      )
+    : allRelationships;
+
+  const impact = (snapshot?.impacts ?? []).find(
+    (item) => String(item?.decisionId ?? '') === requestedDecisionId
+  ) ?? calculateBlastRadius(graph, requestedDecisionId);
+
+  const confluenceCoverage =
+    snapshot?.confluenceCoverage ??
+    snapshot?.sourceCoverage?.confluence ??
+    toConfluenceCoverage(snapshot);
+  const sourceCoverage = snapshot?.sourceCoverage ?? {
+    confluence: confluenceCoverage,
+    jira: snapshot?.jira ?? null,
+  };
+  const sourceVersion = Number.isSafeInteger(page?.sourceVersion)
+    ? page.sourceVersion
+    : null;
+  const workItemsByKey = new Map(
+    (graph.workItems ?? []).map((item) => [String(item?.key ?? '').toUpperCase(), item])
+  );
+  const relationshipsWithEvidence = relationships.map((link) => {
+    const workItem = workItemsByKey.get(String(link?.workItemKey ?? '').toUpperCase());
+    return {
+      ...link,
+      evidence: (link.evidence ?? []).map((evidence) =>
+        buildJiraEvidenceProvenance(evidence, workItem)
+      ),
+    };
+  });
+
+  return {
+    outcome: 'DECISION_IMPACT_RETRIEVED',
+    decisionId: requestedDecisionId,
+    decisionTitle: page?.title ?? graphDecision?.title ?? 'Untitled decision',
+    decision: {
+      decisionId: requestedDecisionId,
+      id: requestedDecisionId,
+      title: page?.title ?? graphDecision?.title ?? 'Untitled decision',
+      declaredStatus: page?.declaredStatus ?? null,
+      derivedStatus: page?.derivedStatus ?? null,
+      approvalState: graphDecision?.approvalState ?? null,
+      reviewStatus: page?.reviewStatus ?? null,
+      sourceVersion,
+      sourceFingerprint: page?.sourceFingerprint ?? page?.sourceDigest ?? page?.fingerprint ?? null,
+      sourceUrl: page?.url ?? graphDecision?.sourceUrl ?? null,
+      claims: (page?.claims ?? []).map((claim) => ({
+        id: claim.id ?? null,
+        kind: claim.kind ?? null,
+        value: claim.value ?? null,
+        quotedText: claim.quotedText ?? null,
+        confidence: claim.confidence ?? null,
+        sourceLocator: claim.sourceLocator ?? null,
+      })),
+    },
+    issueKey: requestedIssueKey || null,
+    impact,
+    relationships: relationshipsWithEvidence,
+    relationshipCount: relationships.length,
+    issueInImpact: requestedIssueKey
+      ? (impact?.affectedItems ?? []).find(
+          (item) => String(item?.key ?? '').toUpperCase() === requestedIssueKey
+        ) ?? null
+      : null,
+    jira: snapshot?.jira ?? null,
+    sourceCoverage,
+    confluenceCoverage,
+    searchTruncated: Boolean(
+      snapshot?.jira?.searchTruncated ||
+      sourceCoverage?.jira?.searchTruncated ||
+      sourceCoverage?.confluence?.searchTruncated ||
+      sourceCoverage?.searchTruncated ||
+      confluenceCoverage?.searchTruncated
+    ),
+    generatedAt: snapshot?.generatedAt ?? new Date().toISOString(),
+    safety: {
+      readOnly: true,
+      jiraModified: false,
+      confluenceModified: false,
+      phraseMatchesAreSignalsNotProof: true,
+      humanReviewRequiredForEnforcement: true,
+    },
+  };
+}
+
+export async function findStaleDecisionApprovals() {
+  const discovery = await searchConfluenceDecisions();
+  const reviewed = await attachReviewStatusesToDiscovery(discovery);
+  const staleStates = new Set(['stale-source-version', 'stale-source-digest']);
+  const staleApprovals = reviewed.pages
+    .filter((page) => Boolean(page.staleApproval) || staleStates.has(page.reviewTrustState))
+    .map((page) => ({
+      decisionId: String(page.id),
+      title: page.title,
+      reviewStatus: page.reviewStatus,
+      reviewTrustState: page.reviewTrustState,
+      reviewedSourceVersion: page.reviewSourceVersion ?? null,
+      currentSourceVersion: page.sourceVersion ?? null,
+      sourceVersionMatch: page.sourceVersionMatch,
+      sourceDigestMatch: page.sourceDigestMatch,
+      staleApproval: Boolean(page.staleApproval),
+      sourceUrl: page.url,
+    }));
+
+  return {
+    outcome: staleApprovals.length ? 'STALE_APPROVALS_FOUND' : 'NO_STALE_APPROVALS_FOUND',
+    count: staleApprovals.length,
+    staleApprovals,
+    sourceCoverage: toMcpSourceCoverage(discovery),
+    readOnly: true,
+    interpretation: 'A source-version or source-digest mismatch invalidates the earlier approval for current decision authority. Review the current source before relying on it.',
+  };
+}
+
 export const handler = resolver.getDefinitions();

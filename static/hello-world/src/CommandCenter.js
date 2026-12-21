@@ -31,12 +31,18 @@ function StatCard({ label, value, note, icon, accent }) {
   );
 }
 
-function ReviewPill({ status }) {
-  const label = status === 'approved'
-    ? 'APPROVED BY REVIEWER'
-    : status === 'rejected'
-      ? 'REJECTED CANDIDATE'
-      : 'NEEDS HUMAN REVIEW';
+function ReviewPill({ status, trustState }) {
+  const trustLabels = {
+    'independently-verified': status === 'approved' ? 'INDEPENDENTLY VERIFIED APPROVAL' : 'INDEPENDENCE VERIFIED',
+    'stale-source-version': 'SOURCE VERSION CHANGED',
+    'stale-source-digest': 'SOURCE CONTENT CHANGED',
+    'source-fingerprint-unavailable': 'SOURCE FINGERPRINT UNAVAILABLE',
+    'independence-unknown': 'INDEPENDENCE UNKNOWN',
+    'reviewer-not-independent': 'REVIEWER NOT INDEPENDENT',
+    'legacy-review-unverified': 'LEGACY REVIEW UNVERIFIED',
+    'rejected': 'REJECTED CANDIDATE',
+  };
+  const label = trustLabels[trustState] || (status === 'rejected' ? 'REJECTED CANDIDATE' : 'NEEDS HUMAN REVIEW');
   return <span className={`cc-review-state ${status || 'needs-review'}`}>{label}</span>;
 }
 
@@ -131,7 +137,7 @@ function CommandCenter() {
   const [historyLoadingId, setHistoryLoadingId] = useState('');
   const [historyErrors, setHistoryErrors] = useState({});  const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [diagnosticIssueKey, setDiagnosticIssueKey] = useState('LEO-23');
+  const [diagnosticIssueKey, setDiagnosticIssueKey] = useState('');
   const [diagnosticLoading, setDiagnosticLoading] = useState(false);
   const [diagnosticResult, setDiagnosticResult] = useState(null);
   const [diagnosticError, setDiagnosticError] = useState('');
@@ -233,11 +239,16 @@ function CommandCenter() {
   };
 
   const runIssueDiagnostic = async () => {
+    const issueKey = diagnosticIssueKey.trim().toUpperCase();
+    if (!/^[A-Z][A-Z0-9_]*-d+$/.test(issueKey)) {
+      setDiagnosticError('Enter a valid Jira issue key before running the diagnostic.');
+      return;
+    }
     setDiagnosticLoading(true);
     setDiagnosticError('');
     setDiagnosticResult(null);
     try {
-      const result = await invoke('diagnoseJiraIssue', { issueKey: diagnosticIssueKey });
+      const result = await invoke('diagnoseJiraIssue', { issueKey });
       setDiagnosticResult(result);
     } catch (err) {
       setDiagnosticError(err?.message || 'Direct Jira diagnostic failed.');
@@ -245,22 +256,6 @@ function CommandCenter() {
       setDiagnosticLoading(false);
     }
   };
-  useEffect(() => {
-    let active = true;
-    setDiagnosticLoading(true);
-    setDiagnosticError('');
-    invoke('diagnoseJiraIssue', { issueKey: 'LEO-23' })
-      .then((result) => {
-        if (active) setDiagnosticResult(result);
-      })
-      .catch((err) => {
-        if (active) setDiagnosticError(err?.message || 'Automatic Jira diagnostic failed.');
-      })
-      .finally(() => {
-        if (active) setDiagnosticLoading(false);
-      });
-    return () => { active = false; };
-  }, []);
   const loadReviewHistory = async (decisionId, cursor = null) => {
     setHistoryLoadingId(decisionId);
     setHistoryErrors((current) => ({ ...current, [decisionId]: '' }));
@@ -384,7 +379,7 @@ function CommandCenter() {
                     </div>
                     <div className="cc-review-history-meta">
                       <span>Source version {event.sourceVersion}{event.sourceVersion === history.currentSourceVersion ? ' · current' : ' · older source version'}</span>
-                      <span>Reviewer {String(event.reviewerAccountId ?? '').slice(0, 10)}…</span>
+                      <span>Reviewer {event.reviewerLabel || 'Authenticated reviewer'}</span>
                     </div>
                     <p>{event.reason}</p>
                   </li>
@@ -493,7 +488,7 @@ function CommandCenter() {
           {activeSection === 'overview' && (
             <>
               <section className="cc-stats">
-                <StatCard label="PAGES SCANNED" value={data ? data.scannedCount : '—'} note="Confluence search results" icon="▤" accent="blue" />
+                <StatCard label="PAGES SCANNED" value={data ? data.scannedCount : '—'} note={data?.sourceCoverage?.confluence?.searchTruncated ? 'Partial Confluence coverage' : 'Confluence search results'} icon="▤" accent="blue" />
                 <StatCard label="DECISION CANDIDATES" value={data ? data.count : '—'} note={`${reviewCount} awaiting human review`} icon="◈" accent="purple" />
                 <StatCard label="JIRA ISSUES ANALYSED" value={data ? data.jira.issueCount : '—'} note={data?.jira?.searchTruncated ? 'Search capped; partial coverage' : 'Claim-targeted + linked issues'} icon="J" accent="teal" />
                 <StatCard label="POTENTIAL RELATIONSHIPS" value={data ? graph?.stats?.directRelationshipCount ?? 0 : '—'} note="Phrase mentions or explicit references" icon="⌘" accent="amber" />
@@ -512,7 +507,7 @@ function CommandCenter() {
                           {selected.claims?.length === 0 && <div className="cc-empty-inline">No explicit claims were extracted.</div>}
                         </div>
                         <div className="cc-graph-connector"><span /><small>DECISION REVIEW STATE</small></div>
-                        <div className="cc-graph-decision"><div className="cc-decision-symbol">D</div><div><small>DECISION CANDIDATE</small><strong>{selected.title}</strong><span>{selected.declaredStatus || 'Status unspecified'}</span></div><ReviewPill status={selected.reviewStatus} /></div>
+                        <div className="cc-graph-decision"><div className="cc-decision-symbol">D</div><div><small>DECISION CANDIDATE</small><strong>{selected.title}</strong><span>{selected.declaredStatus || 'Status unspecified'}</span></div><ReviewPill status={selected.reviewStatus} trustState={selected.reviewTrustState} /></div>
                         <div className="cc-graph-connector"><span /><small>{selectedLinks.length} POTENTIAL JIRA RELATIONSHIPS</small></div>
                       </div>
                       <RelationshipList links={selectedLinks} workItems={workItems} onOpenIssue={openUrl} />
@@ -524,8 +519,9 @@ function CommandCenter() {
                   <div className="cc-panel-heading"><div><span className="cc-section-kicker">PROVENANCE</span><h3>Evidence inspector</h3></div><span className="cc-evidence-icon">⌕</span></div>
                   {selected ? <>
                     <div className="cc-source-detail"><span className="cc-detail-label">SOURCE DOCUMENT</span><strong>{selected.title}</strong><span>{selected.spaceKey} · {selected.id}</span></div>
+                    <div className="cc-source-fingerprint"><span className="cc-detail-label">SOURCE FINGERPRINT</span><strong>Version {selected.sourceVersion ?? 'unavailable'}</strong><small>{selected.sourceDigestMatch === true ? 'SHA-256 matches the reviewed source' : selected.sourceDigestMatch === false ? 'SHA-256 differs from the reviewed source' : selected.sourceFingerprintAvailable ? 'Fingerprint available; no verified review match' : 'Source fingerprint unavailable'}</small></div>
                     <div className="cc-source-preview"><span className="cc-detail-label">SOURCE EXCERPT</span><p>{selected.preview || 'No page preview is available.'}</p></div>
-                    <div className="cc-detail-status"><div><span className="cc-detail-label">DECLARED STATUS</span><strong>{selected.declaredStatus || 'Unspecified'}</strong></div><ReviewPill status={selected.reviewStatus} /></div>
+                    <div className="cc-detail-status"><div><span className="cc-detail-label">DECLARED STATUS</span><strong>{selected.declaredStatus || 'Unspecified'}</strong></div><ReviewPill status={selected.reviewStatus} trustState={selected.reviewTrustState} /></div>
                     <div className="cc-evidence-actions"><button onClick={() => openUrl(selected.url)} disabled={!selected.url}>Open original source ↗</button></div>
                     <p className="cc-evidence-disclaimer">Extracted text is evidence, not an approved decision. Approval is stored by DecisionTrace and does not edit the Confluence page.</p>
                     {renderReviewActions(selected)}
@@ -566,7 +562,7 @@ function CommandCenter() {
                 {filtered.map((page) => <div className={`cc-candidate-row ${selected?.id === page.id ? 'selected' : ''}`} key={page.id}>
                   <button className="cc-candidate-main" onClick={() => { setSelectedId(page.id); setActiveSection('overview'); }}><span className="cc-candidate-file">D</span><span className="cc-candidate-text"><strong>{page.title}</strong><small>{page.spaceKey} · {page.claims.length} claims · Page {page.id}</small></span></button>
                   <div className="cc-candidate-claims">{page.claims.slice(0, 2).map((claim) => <span key={claim.id} className={`cc-table-claim ${claim.kind}`}>{claim.kind.toUpperCase()} {claim.value}</span>)}</div>
-                  <ReviewPill status={page.reviewStatus} />
+                  <ReviewPill status={page.reviewStatus} trustState={page.reviewTrustState} />
                   <button className="cc-open-candidate" onClick={() => openUrl(page.url)} disabled={!page.url}>↗</button>
                 </div>)}
               </div>}
@@ -587,7 +583,7 @@ function CommandCenter() {
               <div className="cc-register-heading"><div><span className="cc-section-kicker">HUMAN GOVERNANCE</span><h3>Review queue</h3><p>Approve or reject a candidate in DecisionTrace. This does not alter its Confluence source or Jira issues.</p></div><span className="cc-count">{reviewCount} pending</span></div>
               {candidates.length === 0 ? <div className="cc-table-empty"><strong>No candidates to review</strong><p>Refresh the graph to discover Confluence decision candidates.</p></div> : <div className="cc-review-list">
                 {candidates.map((page) => <article className="cc-review-card" key={page.id}>
-                  <div className="cc-review-card-head"><div><span className="cc-section-kicker">{page.spaceKey} · PAGE {page.id}</span><h3>{page.title}</h3></div><ReviewPill status={page.reviewStatus} /></div>
+                  <div className="cc-review-card-head"><div><span className="cc-section-kicker">{page.spaceKey} · PAGE {page.id}</span><h3>{page.title}</h3></div><ReviewPill status={page.reviewStatus} trustState={page.reviewTrustState} /></div>
                   <p>{page.preview || 'No readable excerpt was returned.'}</p>
                   <div className="cc-review-claims">{page.claims.map((claim) => <span key={claim.id} className={`cc-table-claim ${claim.kind}`}>{claim.kind.toUpperCase()} {claim.value}</span>)}</div>
                   <div className="cc-review-card-actions">{renderReviewActions(page)}{page.url && <button className="cc-inline-link" onClick={() => openUrl(page.url)}>Inspect source ↗</button>}</div>
@@ -611,7 +607,7 @@ function CommandCenter() {
                 id="cc-diagnostic-issue-key"
                 value={diagnosticIssueKey}
                 onChange={(event) => setDiagnosticIssueKey(event.target.value.toUpperCase())}
-                placeholder="LEO-23"
+                placeholder="e.g. AUTH-123"
               />
               <button className="cc-secondary-button" onClick={runIssueDiagnostic} disabled={diagnosticLoading || !diagnosticIssueKey.trim()}>
                 {diagnosticLoading ? 'Checking Jira...' : 'Diagnose issue'}
@@ -667,6 +663,7 @@ function CommandCenter() {
                       {diagnosticResult.matches.length === 0 && <p>No claims were returned by the current Confluence scan.</p>}
                     </div>
                     <p className="cc-diagnostic-note">Direct issue retrieval and enhanced JQL indexing are tested separately. This diagnostic does not change the Jira issue.</p>
+                    {diagnosticResult.sourceCoverage?.confluence?.coverageNote && <p className="cc-diagnostic-note">{diagnosticResult.sourceCoverage.confluence.coverageNote}</p>}
                   </>
                 )}
               </div>
@@ -674,7 +671,7 @@ function CommandCenter() {
           </section>
                     {activeSection === 'judge' && <JudgeMode />}
 
-<section className="cc-bottom-banner"><div className="cc-bottom-symbol">✳</div><div><strong>Evidence before enforcement.</strong><p>{data?.jira?.searchTruncated ? 'Jira search reached its current result cap. Review the coverage note before relying on the graph.' : 'Phrase matches are candidates for inspection. Human review remains the authority for accepting or rejecting a decision.'}</p></div><span className="cc-bottom-stage">HUMAN IN THE LOOP</span></section>
+<section className="cc-bottom-banner"><div className="cc-bottom-symbol">✳</div><div><strong>Evidence before enforcement.</strong><p>{[data?.sourceCoverage?.confluence?.coverageNote, data?.jira?.searchTruncated ? 'Jira search reached its result cap; Jira coverage is partial.' : ''].filter(Boolean).join(' ') || 'Discovery completed. Phrase matches remain candidates for inspection; human review remains the authority for accepting or rejecting a decision.'}</p></div><span className="cc-bottom-stage">HUMAN IN THE LOOP</span></section>
           <footer className="cc-footer"><span>DECISIONTRACE © 2026</span><span>Decision intelligence · Evidence-led operations</span></footer>
         </div>
       </main>

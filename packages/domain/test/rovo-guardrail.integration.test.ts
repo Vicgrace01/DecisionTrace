@@ -37,6 +37,11 @@ vi.mock('@forge/kvs', () => ({
   Sort: { ASC: 'ASC', DESC: 'DESC' },
 }));
 
+import { createHash } from 'node:crypto';
+import {
+  canonicalizeDecisionSource,
+  REVIEWER_INDEPENDENCE_POLICY_V3,
+} from '../src/review-governance-v3.js';
 import { checkDecisionValidity } from '../../../src/index.js';
 
 const response = (body, status = 200) => ({
@@ -87,9 +92,10 @@ const makeDecisionPage = ({
   return {
     id,
     title: 'Decision: Authentication Provider',
+    authorId: 'source-page-author',
     body: { storage: { value: statements.join('') } },
-    version: { number: 7, when: '2026-11-25T10:00:00.000Z' },
-    space: { key: 'AUTH' },
+    version: { number: 7, authorId: 'current-version-author', when: '2026-11-25T10:00:00.000Z' },
+    space: { id: 'space-123', key: 'AUTH' },
     _links: { webui: `/spaces/AUTH/pages/${id}` },
   };
 };
@@ -106,12 +112,30 @@ const configureScenario = ({
   }));
   for (const key of Object.keys(mockReviewRecords)) delete mockReviewRecords[key];
   for (const [decisionId, review] of Object.entries(reviews)) {
+    const sourcePage = pages.find((candidate) => String(candidate.id) === String(decisionId));
+    if (!sourcePage) throw new Error(`Missing source page fixture for review ${decisionId}`);
+    const reviewerAccountId = 'trusted-test-reviewer';
+    const pageAuthorAccountId = sourcePage.authorId;
+    const currentVersionAuthorAccountId = sourcePage.version?.authorId;
+    const sourceVersion = review.sourceVersion ?? sourcePage.version?.number;
+    const sourceDigest = createHash('sha256').update(canonicalizeDecisionSource({
+      pageId: String(sourcePage.id),
+      sourceVersion,
+      title: String(sourcePage.title ?? ''),
+      spaceId: String(sourcePage.space?.id ?? ''),
+      storageBody: sourcePage.body?.storage?.value,
+    }), 'utf8').digest('hex');
     mockReviewRecords[decisionId] = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       decisionId,
       status: review.status,
-      reviewerAccountId: 'trusted-test-reviewer',
-      sourceVersion: review.sourceVersion ?? 7,
+      reviewerAccountId,
+      sourceVersion,
+      sourceDigest,
+      pageAuthorAccountId,
+      currentVersionAuthorAccountId,
+      reviewerIndependent: reviewerAccountId !== pageAuthorAccountId && reviewerAccountId !== currentVersionAuthorAccountId,
+      independencePolicy: REVIEWER_INDEPENDENCE_POLICY_V3,
       reason: review.reason ?? 'Human review completed against this decision.',
       eventId: review.eventId ?? `test-event-${decisionId}`,
       reviewedAt: review.updatedAt ?? '2026-11-25T11:00:00.000Z',
