@@ -4,7 +4,7 @@
   "private": true,
   "homepage": ".",
   "dependencies": {
-    "@atlaskit/css-reset": "^6.6.2",
+    "@atlaskit/css-reset": "^8.4.11",
     "@forge/bridge": "7.5.1",
     "react": "^16",
     "react-dom": "^16"
