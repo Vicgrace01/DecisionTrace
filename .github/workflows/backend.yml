@@ -41,6 +41,8 @@ jobs:
         run: npm run build --prefix static/hello-world
         env:
           NODE_OPTIONS: --openssl-legacy-provider
+      - name: Configure Forge CLI for CI
+        run: forge settings set usage-analytics false
       - name: Lint Forge manifest and modules
         run: forge lint --non-interactive
 
