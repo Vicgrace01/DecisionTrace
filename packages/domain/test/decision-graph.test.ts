@@ -6,6 +6,15 @@ import {
   type DecisionGraphWorkItem,
 } from "../src/decision-graph";
 
+const blocks = (fromKey: string, toKey: string) => ({
+  fromKey,
+  toKey,
+  relationship: "blocks" as const,
+  linkTypeName: "Blocks",
+  outwardDescription: "blocks",
+  inwardDescription: "is blocked by",
+});
+
 const authenticationDecision: DecisionGraphDecision = {
   id: "decision-auth-provider",
   title: "Authentication Provider",
@@ -77,8 +86,8 @@ describe("DecisionTrace decision graph", () => {
 
   it("traverses linked Jira work and reports direct and indirect impact", () => {
     const workItems: DecisionGraphWorkItem[] = [
-      { key: "AUTH-10", summary: "Move login to Vendor B", linkedIssueKeys: ["AUTH-11"] },
-      { key: "AUTH-11", summary: "Remove Vendor A fallback", linkedIssueKeys: ["AUTH-12"] },
+      { key: "AUTH-10", summary: "Move login to Vendor B", impactLinks: [blocks("AUTH-10", "AUTH-11")] },
+      { key: "AUTH-11", summary: "Finalize authentication rollout checklist", impactLinks: [blocks("AUTH-11", "AUTH-12")] },
       { key: "AUTH-12", summary: "Update authentication runbook" },
       { key: "AUTH-99", summary: "Unrelated database maintenance" },
     ];
@@ -86,13 +95,14 @@ describe("DecisionTrace decision graph", () => {
     const graph = buildDecisionGraph([authenticationDecision], workItems);
     const impact = calculateBlastRadius(graph, authenticationDecision.id);
 
-    expect(impact.directCount).toBe(2);
-    expect(impact.indirectCount).toBe(1);
+    expect(impact.directCount).toBe(1);
+    expect(impact.indirectCount).toBe(2);
     expect(impact.totalCount).toBe(3);
 
     const indirect = impact.affectedItems.find((item) => item.key === "AUTH-12");
     expect(indirect?.relationship).toBe("indirect");
-    expect(indirect?.path).toEqual(["AUTH-11", "AUTH-12"]);
+    expect(indirect?.depth).toBe(2);
+    expect(indirect?.path).toEqual(["AUTH-10", "AUTH-11", "AUTH-12"]);
     expect(impact.affectedItems.some((item) => item.key === "AUTH-99")).toBe(false);
   });
 
@@ -100,14 +110,15 @@ describe("DecisionTrace decision graph", () => {
     const graph = buildDecisionGraph(
       [authenticationDecision],
       [
-        { key: "AUTH-20", summary: "Use Vendor B in API", parentKey: "auth-21" },
-        { key: "AUTH-21", summary: "Authentication epic" },
+        { key: "AUTH-20", summary: "Implement API authentication", parentKey: "auth-21" },
+        { key: "AUTH-21", summary: "Authentication epic using Vendor B" },
       ]
     );
 
     const impact = calculateBlastRadius(graph, authenticationDecision.id);
     expect(impact.totalCount).toBe(2);
-    expect(impact.affectedItems.find((item) => item.key === "AUTH-21")?.depth).toBe(1);
+    expect(impact.affectedItems.find((item) => item.key === "AUTH-21")?.depth).toBe(0);
+    expect(impact.affectedItems.find((item) => item.key === "AUTH-20")?.depth).toBe(1);
   });
 
   it("does not traverse missing Jira issues or self-links", () => {
@@ -116,12 +127,60 @@ describe("DecisionTrace decision graph", () => {
       [{
         key: "AUTH-30",
         summary: "Use Vendor B",
-        linkedIssueKeys: ["AUTH-30", "MISSING-1"],
-      }]
+        impactLinks: [blocks("AUTH-30", "AUTH-30"), blocks("AUTH-30", "MISSING-1")],
+      }],
     );
 
     expect(graph.workItemLinks).toHaveLength(0);
     expect(calculateBlastRadius(graph, authenticationDecision.id).totalCount).toBe(1);
+  });
+
+
+  it("does not propagate generic related links or impacts from child to parent", () => {
+    const graph = buildDecisionGraph(
+      [authenticationDecision],
+      [
+        { key: "AUTH-80", summary: "Use Vendor B in API", parentKey: "AUTH-81", linkedIssueKeys: ["AUTH-82"] },
+        { key: "AUTH-81", summary: "Parent epic without a direct decision match" },
+        { key: "AUTH-82", summary: "Related but non-blocking maintenance" },
+      ]
+    );
+
+    const impact = calculateBlastRadius(graph, authenticationDecision.id);
+    expect(impact.affectedItems.map((item) => item.key)).toEqual(["AUTH-80"]);
+    expect(impact.indirectCount).toBe(0);
+    expect(graph.workItemLinks).toHaveLength(1);
+    expect(graph.workItemLinks[0].relationship).toBe("parent");
+    expect(graph.workItemLinks[0].fromKey).toBe("AUTH-81");
+    expect(graph.workItemLinks[0].toKey).toBe("AUTH-80");
+  });
+
+  it("does not propagate impact backwards from a blocked issue to its blocker", () => {
+    const graph = buildDecisionGraph(
+      [authenticationDecision],
+      [
+        { key: "AUTH-83", summary: "Unrelated blocker", impactLinks: [blocks("AUTH-83", "AUTH-84")] },
+        { key: "AUTH-84", summary: "Use Vendor B in API" },
+      ]
+    );
+
+    const impact = calculateBlastRadius(graph, authenticationDecision.id);
+    expect(impact.affectedItems.map((item) => item.key)).toEqual(["AUTH-84"]);
+    expect(impact.indirectCount).toBe(0);
+  });
+
+  it("rejects malformed block descriptions even when an edge is labelled blocks", () => {
+    const graph = buildDecisionGraph(
+      [authenticationDecision],
+      [
+        { key: "AUTH-85", summary: "Use Vendor B in API", impactLinks: [{ ...blocks("AUTH-85", "AUTH-86"), outwardDescription: "relates to", inwardDescription: "relates to" }] },
+        { key: "AUTH-86", summary: "Must not be added through malformed metadata" },
+      ]
+    );
+
+    const impact = calculateBlastRadius(graph, authenticationDecision.id);
+    expect(impact.affectedItems.map((item) => item.key)).toEqual(["AUTH-85"]);
+    expect(impact.indirectCount).toBe(0);
   });
 
   it("raises severity when the governing decision is superseded", () => {
@@ -181,8 +240,8 @@ describe("DecisionTrace decision graph", () => {
     const graph = buildDecisionGraph(
       [authenticationDecision],
       [
-        { key: "AUTH-60", summary: "Use Vendor B", linkedIssueKeys: ["AUTH-61"] },
-        { key: "AUTH-61", summary: "Authentication integration", linkedIssueKeys: ["AUTH-60"] },
+        { key: "AUTH-60", summary: "Use Vendor B", impactLinks: [blocks("AUTH-60", "AUTH-61")] },
+        { key: "AUTH-61", summary: "Authentication integration", impactLinks: [blocks("AUTH-61", "AUTH-60")] },
       ]
     );
 

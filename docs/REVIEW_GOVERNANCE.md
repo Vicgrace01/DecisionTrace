@@ -43,7 +43,9 @@ The shared domain lifecycle helper applies consistent rules to graph constructio
 
 ## Deployment and migration
 
-The granular `read:page:confluence` scope and Custom Entity Store entities/index require a Forge deployment and app upgrade before the new resolver paths are available in an installed environment. Forge index creation runs asynchronously after deployment; history queries should not be relied on until the index is ready. No deployment, installation upgrade or data migration is performed by this sprint.
+The v5.8.0 development snapshot was deployed. A subsequent production storage-index listing reported the three declared review indexes as `ACTIVE`. The exact production deployment version and the upgrade state of every target installation must still be verified in the Forge Developer Console before describing a production rollout as complete.
+
+The granular `read:page:confluence` scope and Custom Entity Store entities/index require a deployment and app upgrade before the corresponding resolver paths are available in an installed environment. Forge index creation may complete asynchronously; history queries must not be relied on until the relevant index is `ACTIVE`. No automatic migration converts legacy review entries into approvals. Legacy entries remain unverified because they lack trustworthy reviewer and source-version metadata.
 
 ## Command Center review workflow
 

@@ -31,6 +31,14 @@ export interface DecisionGraphWorkItem {
   labels?: readonly string[];
   comments?: readonly string[];
   linkedIssueKeys?: readonly string[];
+  impactLinks?: readonly {
+    fromKey: string;
+    toKey: string;
+    relationship: 'blocks';
+    linkTypeName: string;
+    outwardDescription: string;
+    inwardDescription: string;
+  }[];
   parentKey?: string | null;
   decisionIds?: readonly string[];
 }
@@ -62,7 +70,8 @@ export interface WorkItemLink {
   id: string;
   fromKey: string;
   toKey: string;
-  relationship: "issue-link" | "parent";
+  relationship: "blocks" | "parent";
+  linkTypeName?: string;
 }
 
 export interface DecisionSupersessionLink {
@@ -83,6 +92,7 @@ export interface DecisionGraph {
     workItemCount: number;
     directRelationshipCount: number;
     issueLinkCount: number;
+    parentLinkCount: number;
     supersessionCount: number;
   };
 }
@@ -284,25 +294,33 @@ export function buildDecisionGraph(
   }
 
   for (const item of workItems) {
-    for (const linkedKey of item.linkedIssueKeys ?? []) {
-      const target = normalizeKey(linkedKey);
-      if (!knownWorkKeys.has(target) || target === item.key) continue;
+    for (const impactLink of item.impactLinks ?? []) {
+      const fromKey = normalizeKey(impactLink.fromKey);
+      const toKey = normalizeKey(impactLink.toKey);
+      const outward = normalizePhrase(impactLink.outwardDescription);
+      const inward = normalizePhrase(impactLink.inwardDescription);
+
+      // Reject generic, malformed, self-referential, and out-of-scope edges.
+      if (impactLink.relationship !== "blocks" || outward !== "blocks" || inward !== "is blocked by") continue;
+      if (!knownWorkKeys.has(fromKey) || !knownWorkKeys.has(toKey) || fromKey === toKey) continue;
 
       workItemLinks.push({
-        id: `${item.key}::linked::${target}`,
-        fromKey: item.key,
-        toKey: target,
-        relationship: "issue-link",
+        id: `${fromKey}::blocks::${toKey}`,
+        fromKey,
+        toKey,
+        relationship: "blocks",
+        linkTypeName: impactLink.linkTypeName,
       });
     }
 
     if (item.parentKey) {
       const parent = normalizeKey(item.parentKey);
       if (knownWorkKeys.has(parent) && parent !== item.key) {
+        // Parent-to-child is the only hierarchy direction that propagates.
         workItemLinks.push({
-          id: `${item.key}::parent::${parent}`,
-          fromKey: item.key,
-          toKey: parent,
+          id: `${parent}::parent::${item.key}`,
+          fromKey: parent,
+          toKey: item.key,
           relationship: "parent",
         });
       }
@@ -321,7 +339,8 @@ export function buildDecisionGraph(
       decisionCount: decisions.length,
       workItemCount: workItems.length,
       directRelationshipCount: decisionWorkLinks.length,
-      issueLinkCount: uniqueWorkItemLinks.length,
+      issueLinkCount: uniqueWorkItemLinks.filter((link) => link.relationship === "blocks").length,
+      parentLinkCount: uniqueWorkItemLinks.filter((link) => link.relationship === "parent").length,
       supersessionCount: supersessionLinks.length,
     },
   };
@@ -366,14 +385,13 @@ export function calculateBlastRadius(
     directClaimsByKey.set(link.workItemKey, link.matchedClaims);
   }
 
-  // Treat issue links and parent relationships as traversable in both directions.
+  // Traverse only canonical blocker-to-blocked and parent-to-child edges.
   const adjacency = new Map<string, Set<string>>();
 
   for (const item of graph.workItems) adjacency.set(item.key, new Set());
 
   for (const link of graph.workItemLinks) {
     adjacency.get(link.fromKey)?.add(link.toKey);
-    adjacency.get(link.toKey)?.add(link.fromKey);
   }
 
   const depthByKey = new Map<string, number>();

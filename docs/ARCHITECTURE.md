@@ -38,3 +38,13 @@ The manifest declares one Rovo MCP module and a Rovo custom agent. The six GET a
 ## Coverage
 
 Confluence discovery follows validated continuation links with configured safety caps, deduplicates page IDs, and reports scanned, unique, duplicate, candidate, and truncation counts. Jira search reports matched and related issue counts and whether its bounded search was truncated. Consumers should retain these metadata fields when presenting results.
+
+## Directional impact graph
+
+The Jira adapter preserves type and direction metadata for canonical Jira Blocks relationships. Other linked issue keys remain available for bounded contextual retrieval, but generic links do not become typed impact edges. If the current issue has an outward `blocks` link, the edge is current issue -> outward issue. If the current issue has an inward `is blocked by` link, the edge is inward issue -> current issue. The domain graph validates both descriptions before accepting the edge.
+
+Parent hierarchy is represented parent -> child. Impact traversal follows outgoing edges only. It does not traverse a block edge backwards, does not promote a child into its parent, and does not propagate through generic `relates to`, `duplicates`, or `clones` links. These relationships may remain available as contextual Jira links but do not enlarge the calculated impact set.
+
+## Discovery query alignment
+
+The Confluence CQL query searches the title and text families accepted by the candidate filter: decision terminology, ADR terminology, common decision-language phrases, and governed standard/policy/architecture pages whose body contains an approved, active, or effective marker. The result scan remains capped at 500 records and 25 pages; truncation is surfaced rather than represented as completeness.

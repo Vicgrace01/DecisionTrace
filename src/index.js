@@ -66,7 +66,7 @@ const MAX_TOTAL_ISSUES = 300;
 const MAX_NEIGHBOURS_PER_WAVE = 100;
 const MAX_SEARCH_TERMS = 15;
 
-function storageToText(html = '') {
+export function storageToText(html = '') {
   return String(html)
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|h[1-6]|li|tr|div|ul|ol)>/gi, '\n')
@@ -79,8 +79,8 @@ function storageToText(html = '') {
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&rsquo;/gi, "'")
     .replace(/&lsquo;/gi, "'")
-    .replace(/&mdash;/gi, 'â€”')
-    .replace(/&ndash;/gi, 'â€“')
+    .replace(/&mdash;/gi, '\u2014')
+    .replace(/&ndash;/gi, '\u2013')
     .replace(/[\u200B-\u200F\uFEFF]/g, '')
     .replace(/[ \t]+/g, ' ')
     .replace(/\n[ \t]+/g, '\n')
@@ -238,7 +238,7 @@ function buildJiraEvidenceProvenance(evidence, workItem) {
 }
 
 async function searchConfluenceDecisions() {
-  const cql = 'type=page AND text ~ "decision" ORDER BY lastmodified DESC';
+  const cql = 'type=page AND (title ~ "decision" OR title ~ "ADR" OR text ~ "decision" OR text ~ "ADR" OR text ~ "final decision" OR text ~ "decision owner" OR text ~ "decision date" OR text ~ "decision status" OR text ~ "we have decided" OR text ~ "we decided" OR text ~ "the decision is" OR text ~ "decision was made" OR text ~ "approved approach" OR (title ~ "standard" AND (text ~ "approved" OR text ~ "active" OR text ~ "effective")) OR (title ~ "policy" AND (text ~ "approved" OR text ~ "active" OR text ~ "effective")) OR (title ~ "architecture" AND (text ~ "approved" OR text ~ "active" OR text ~ "effective"))) ORDER BY lastmodified DESC';
   const REQUESTED_LIMIT = 50;
   const MAX_SCANNED = 500;
   const MAX_PAGES = 25;
@@ -1013,6 +1013,7 @@ function toGraphWorkItem(issue, siteBase) {
     labels: Array.isArray(fields.labels) ? fields.labels : [],
     comments: workItem.comments,
     linkedIssueKeys: workItem.linkedWorkItemKeys,
+    impactLinks: workItem.impactLinks ?? [],
     parentKey: fields.parent?.key ?? null,
     decisionIds: workItem.linkedDecisionIds ?? [],
   };
@@ -1507,14 +1508,14 @@ resolver.define('getJudgeScenario', async () => {
   const decisions = [
     {
       id: oldDecisionId,
-      title: 'Authentication provider standard â€” version 1',
+      title: 'Authentication provider standard — version 1',
       status: 'superseded',
       approvalState: 'approved',
       claims: [{ kind: 'USE', text: 'Vendor A' }],
     },
     {
       id: currentDecisionId,
-      title: 'Authentication provider standard â€” version 2',
+      title: 'Authentication provider standard — version 2',
       status: 'active',
       approvalState: 'approved',
       supersedes: [oldDecisionId],
@@ -1533,14 +1534,19 @@ resolver.define('getJudgeScenario', async () => {
       status: 'In Progress',
       issueType: 'Task',
       linkedIssueKeys: ['SAMPLE-AUTH-102'],
+      impactLinks: [{ fromKey: 'SAMPLE-AUTH-101', toKey: 'SAMPLE-AUTH-102', relationship: 'blocks', linkTypeName: 'Blocks', outwardDescription: 'blocks', inwardDescription: 'is blocked by' }],
     },
     {
       key: 'SAMPLE-AUTH-102',
-      summary: 'Retain Vendor A refresh-token fallback',
-      description: 'Keep the Vendor A refresh-token path active until the authentication rollout is complete.',
+      summary: 'Keep the refresh-token fallback active',
+      description: 'Keep the existing refresh-token path active until the provider migration is complete.',
       status: 'To Do',
       issueType: 'Task',
       linkedIssueKeys: ['SAMPLE-AUTH-103', 'SAMPLE-AUTH-105'],
+      impactLinks: [
+        { fromKey: 'SAMPLE-AUTH-102', toKey: 'SAMPLE-AUTH-103', relationship: 'blocks', linkTypeName: 'Blocks', outwardDescription: 'blocks', inwardDescription: 'is blocked by' },
+        { fromKey: 'SAMPLE-AUTH-102', toKey: 'SAMPLE-AUTH-105', relationship: 'blocks', linkTypeName: 'Blocks', outwardDescription: 'blocks', inwardDescription: 'is blocked by' },
+      ],
     },
     {
       key: 'SAMPLE-AUTH-103',
@@ -1646,6 +1652,7 @@ export async function checkDecisionValidity(payload = {}, actionContext = {}) {
     labels: Array.isArray(fields.labels) ? fields.labels : [],
     comments: workItem.comments ?? [],
     linkedIssueKeys: workItem.linkedWorkItemKeys ?? [],
+    impactLinks: workItem.impactLinks ?? [],
     parentKey: fields.parent?.key ?? null,
     decisionIds: workItem.linkedDecisionIds ?? [],
   };

@@ -29,7 +29,7 @@ function DecisionRegister() {
           <div className="dt-brand-mark">D</div>
           <div>
             <div className="dt-brand-name">DecisionTrace</div>
-            <div className="dt-brand-subtitle">DECISION INTELLIGENCE</div>
+            <div className="dt-brand-subtitle">ATLASSIAN DECISION GOVERNANCE</div>
           </div>
         </div>
         <span className="dt-connected">
@@ -56,7 +56,7 @@ function DecisionRegister() {
           onClick={scan}
           disabled={loading}
         >
-          {loading ? 'Scanning...' : 'â†» Scan Confluence'}
+          {loading ? 'Scanning...' : '↻ Scan Confluence'}
         </button>
       </section>
 
@@ -80,7 +80,7 @@ function DecisionRegister() {
 
       {!results && !loading && !error && (
         <div className="dt-register-empty">
-          <div className="dt-empty-icon">â—ˆ</div>
+          <div className="dt-empty-icon">◈</div>
           <h3>Your decision sources start here.</h3>
           <p>
             Scan Confluence to discover pages containing decision-related
@@ -128,7 +128,7 @@ function DecisionRegister() {
                   <h3>
                     {page.url ? (
                       <a href={page.url} target="_blank" rel="noreferrer">
-                        {page.title} â†—
+                        {page.title} ↗
                       </a>
                     ) : page.title}
                   </h3>
@@ -343,7 +343,7 @@ function App() {
           <div className="dt-brand-mark">D</div>
           <div>
             <div className="dt-brand-name">DecisionTrace</div>
-            <div className="dt-brand-subtitle">DECISION INTELLIGENCE</div>
+            <div className="dt-brand-subtitle">ATLASSIAN DECISION GOVERNANCE</div>
           </div>
         </div>
 
@@ -356,7 +356,7 @@ function App() {
             onClick={loadIssue}
             disabled={loading}
           >
-            {loading ? 'Refreshing...' : 'â†» Refresh'}
+            {loading ? 'Refreshing...' : '↻ Refresh'}
           </button>
         </div>
       </header>
@@ -620,7 +620,7 @@ function App() {
 
       <section className="dt-context-grid">
         <div className="dt-context-card">
-          <span className="dt-card-icon">â†³</span>
+          <span className="dt-card-icon">↳</span>
           <div>
             <span className="dt-card-label">LINKED WORK</span>
             <strong>{issue.linkedIssues?.length ?? 0}</strong>
@@ -629,7 +629,7 @@ function App() {
         </div>
 
         <div className="dt-context-card">
-          <span className="dt-card-icon">â‰¡</span>
+          <span className="dt-card-icon">≡</span>
           <div>
             <span className="dt-card-label">DISCUSSION</span>
             <strong>{issue.commentCount ?? 0}</strong>
@@ -638,7 +638,7 @@ function App() {
         </div>
 
         <div className="dt-context-card">
-          <span className="dt-card-icon">â—ˆ</span>
+          <span className="dt-card-icon">◈</span>
           <div>
             <span className="dt-card-label">DECISION SOURCES</span>
             <strong>{coverage?.confluenceConnected ? 'Scanned' : 'Unavailable'}</strong>

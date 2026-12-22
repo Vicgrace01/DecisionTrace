@@ -50,8 +50,8 @@ function ImpactList({ impact, onOpenIssue }) {
   if (!impact || impact.totalCount === 0) {
     return (
       <div className="cc-empty-state">
-        <strong>No Jira relationships detected for this decision.</strong>
-        <p>That means no visible issue matched its extracted claim phrases or linked-issue expansion. It does not prove that no related work exists.</p>
+        <strong>No direct Jira matches or supported downstream dependencies found.</strong>
+        <p>No visible issue matched the extracted claims, and no supported downstream dependency was reached. Related work may still exist outside the fetched set.</p>
       </div>
     );
   }
@@ -416,7 +416,7 @@ function CommandCenter() {
           <div className="cc-logo-mark">D</div>
           <div>
             <div className="cc-logo-name">DecisionTrace</div>
-            <div className="cc-logo-caption">DECISION INTELLIGENCE</div>
+            <div className="cc-logo-caption">ATLASSIAN DECISION GOVERNANCE</div>
           </div>
         </div>
 
@@ -530,7 +530,7 @@ function CommandCenter() {
               </section>
 
               <section className="cc-panel cc-register-panel">
-                <div className="cc-register-heading"><div><span className="cc-section-kicker">BLAST RADIUS</span><h3>{selected ? `Related work for ${selected.title}` : 'Related work'}</h3><p>Direct phrase matches and indirect Jira relationships. Connected work is not automatically deemed non-compliant.</p></div><span className="cc-count">{selectedImpact?.totalCount ?? 0} related issues</span></div>
+                <div className="cc-register-heading"><div><span className="cc-section-kicker">BLAST RADIUS</span><h3>{selected ? `Related work for ${selected.title}` : 'Related work'}</h3><p>Direct decision matches and downstream work reached through blocking links or parent-child hierarchy. A dependency is not a compliance verdict.</p></div><span className="cc-count">{selectedImpact?.totalCount ?? 0} related issues</span></div>
                 <ImpactList impact={selectedImpact} onOpenIssue={openUrl} />
               </section>
 
@@ -571,7 +571,7 @@ function CommandCenter() {
 
           {activeSection === 'impact' && (
             <section className="cc-panel cc-register-panel">
-              <div className="cc-register-heading"><div><span className="cc-section-kicker">DEPENDENCY TRAVERSAL</span><h3>Impact graph</h3><p>Directly matched work and connected Jira issues, ordered by shortest relationship path.</p></div><span className="cc-count">{selectedImpact?.totalCount ?? 0} related nodes</span></div>
+              <div className="cc-register-heading"><div><span className="cc-section-kicker">DEPENDENCY TRAVERSAL</span><h3>Impact graph</h3><p>Direct decision matches and downstream work reached through blocking links or parent-child hierarchy, ordered by shortest path.</p></div><span className="cc-count">{selectedImpact?.totalCount ?? 0} related nodes</span></div>
               <div className="cc-table-tools"><label className="cc-detail-label" htmlFor="cc-decision-select">SELECT DECISION</label><select id="cc-decision-select" className="cc-decision-select" value={selected?.id ?? ''} onChange={(event) => setSelectedId(event.target.value)}><option value="">Select a decision</option>{candidates.map((page) => <option value={page.id} key={page.id}>{page.title}</option>)}</select></div>
               {selected && <div className="cc-impact-summary"><div><strong>{selectedImpact?.directCount ?? 0}</strong><span>Direct matches</span></div><div><strong>{selectedImpact?.indirectCount ?? 0}</strong><span>Indirectly connected</span></div><div><strong>{selectedImpact?.totalCount ?? 0}</strong><span>Total related work</span></div></div>}
               <ImpactList impact={selectedImpact} onOpenIssue={openUrl} />

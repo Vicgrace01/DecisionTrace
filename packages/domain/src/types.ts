@@ -25,6 +25,15 @@ export interface Decision {
 export type WorkItemType = 'epic' | 'task' | 'bug' | 'story';
 export type WorkItemStatus = 'todo' | 'in-progress' | 'in-review' | 'done';
 
+export interface JiraImpactLink {
+  fromKey: string;
+  toKey: string;
+  relationship: 'blocks';
+  linkTypeName: string;
+  outwardDescription: string;
+  inwardDescription: string;
+}
+
 export interface WorkItem {
   id: string;
   key: string;
@@ -40,6 +49,8 @@ export interface WorkItem {
   dueDate?: string;
   linkedDecisionIds: string[];
   linkedWorkItemKeys: string[];
+  parentKey?: string;
+  impactLinks?: JiraImpactLink[];
 }
 
 export type FlagRuleId = 'explicit-supersession' | 'claim-contradiction' | 'informal-reversal';

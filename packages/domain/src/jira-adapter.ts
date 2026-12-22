@@ -1,9 +1,10 @@
-import type { WorkItem } from './types.js';
+import type { JiraImpactLink, WorkItem } from './types.js';
 
 interface JiraIssueLike {
   id?: string | number;
   key: string;
   fields?: {
+    parent?: { key?: string };
     summary?: string;
     description?: unknown;
     issuetype?: { name?: string };
@@ -18,10 +19,46 @@ interface JiraIssueLike {
       comments?: Array<{ body?: unknown }>;
     } | Array<{ body?: unknown }>;
     issuelinks?: Array<{
+      type?: { name?: string; inward?: string; outward?: string };
       inwardIssue?: { key?: string };
       outwardIssue?: { key?: string };
     }>;
   };
+}
+
+function normalizeJiraLinkDescription(value = ''): string {
+  return String(value).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function mapImpactLinks(issueKey: string, links: NonNullable<NonNullable<JiraIssueLike['fields']>['issuelinks']> = []): JiraImpactLink[] {
+  const mapped: JiraImpactLink[] = [];
+  const seen = new Set<string>();
+
+  for (const link of links) {
+    const type = link.type ?? {};
+    const outwardDescription = normalizeJiraLinkDescription(type.outward);
+    const inwardDescription = normalizeJiraLinkDescription(type.inward);
+    if (outwardDescription !== 'blocks' || inwardDescription !== 'is blocked by') continue;
+
+    const targetKey = link.outwardIssue?.key ?? link.inwardIssue?.key;
+    if (!targetKey) continue;
+    const fromKey = link.outwardIssue?.key ? issueKey : targetKey;
+    const toKey = link.outwardIssue?.key ? targetKey : issueKey;
+    const id = fromKey.toUpperCase() + '::blocks::' + toKey.toUpperCase();
+    if (seen.has(id)) continue;
+    seen.add(id);
+
+    mapped.push({
+      fromKey,
+      toKey,
+      relationship: 'blocks',
+      linkTypeName: type.name ?? 'Blocks',
+      outwardDescription: type.outward ?? '',
+      inwardDescription: type.inward ?? '',
+    });
+  }
+
+  return mapped;
 }
 
 function adfToText(value: unknown): string {
@@ -131,5 +168,7 @@ export function mapJiraIssueToWorkItem(
     dueDate: fields.duedate,
     linkedDecisionIds: [],
     linkedWorkItemKeys,
+    impactLinks: mapImpactLinks(issue.key, fields.issuelinks),
+    parentKey: fields.parent?.key,
   };
 }
