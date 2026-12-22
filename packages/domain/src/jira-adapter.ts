@@ -1,4 +1,4 @@
-import type { JiraImpactLink, WorkItem } from './types.js';
+﻿import type { JiraImpactLink, WorkItem } from './types.js';
 
 interface JiraIssueLike {
   id?: string | number;
@@ -15,6 +15,7 @@ interface JiraIssueLike {
     priority?: { name?: string };
     assignee?: { displayName?: string };
     duedate?: string;
+    labels?: string[];
     comment?: {
       comments?: Array<{ body?: unknown }>;
     } | Array<{ body?: unknown }>;
@@ -26,8 +27,40 @@ interface JiraIssueLike {
   };
 }
 
+const DECISION_REFERENCE_LABEL_PREFIX = 'decisiontrace-decision-';
+const CONFLUENCE_PAGE_ID_PATTERN = /^[1-9]\d{0,31}$/;
+
 function normalizeJiraLinkDescription(value = ''): string {
   return String(value).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Build canonical Jira labels for Confluence page IDs. Page IDs remain strings
+ * so large IDs are not rounded through JavaScript number precision.
+ */
+export function getJiraDecisionReferenceLabels(decisionIds: readonly unknown[]): string[] {
+  const labels = new Set<string>();
+
+  for (const value of decisionIds) {
+    if (typeof value === 'number' && !Number.isSafeInteger(value)) continue;
+    const decisionId = String(value ?? '').trim();
+    if (!CONFLUENCE_PAGE_ID_PATTERN.test(decisionId)) continue;
+    labels.add(`${DECISION_REFERENCE_LABEL_PREFIX}${decisionId}`);
+  }
+
+  return [...labels];
+}
+
+function mapDecisionReferenceLabels(labels: string[] = []): string[] {
+  const decisionIds = new Set<string>();
+
+  for (const label of labels) {
+    const match = new RegExp(`^${DECISION_REFERENCE_LABEL_PREFIX}([1-9]\\d{0,31})$`, 'i')
+      .exec(String(label ?? '').trim());
+    if (match) decisionIds.add(match[1]);
+  }
+
+  return [...decisionIds];
 }
 
 function mapImpactLinks(issueKey: string, links: NonNullable<NonNullable<JiraIssueLike['fields']>['issuelinks']> = []): JiraImpactLink[] {
@@ -166,7 +199,7 @@ export function mapJiraIssueToWorkItem(
     priority: mapPriority(fields.priority?.name),
     assignee: fields.assignee?.displayName,
     dueDate: fields.duedate,
-    linkedDecisionIds: [],
+    linkedDecisionIds: mapDecisionReferenceLabels(fields.labels),
     linkedWorkItemKeys,
     impactLinks: mapImpactLinks(issue.key, fields.issuelinks),
     parentKey: fields.parent?.key,

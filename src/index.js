@@ -2,7 +2,7 @@ import Resolver from '@forge/resolver';
 import api, { route } from '@forge/api';
 import { kvs, Filter, FilterConditions, Sort } from '@forge/kvs';
 import { createHash, randomUUID } from 'node:crypto';
-import { mapJiraIssueToWorkItem } from '../packages/domain/dist/jira-adapter.js';
+import { getJiraDecisionReferenceLabels, mapJiraIssueToWorkItem } from '../packages/domain/dist/jira-adapter.js';
 import { isValidDecisionReviewRecord } from '../packages/domain/dist/review-governance.js';
 import {
   canonicalizeDecisionSource,
@@ -65,6 +65,7 @@ const MAX_NEIGHBOUR_WAVES = 2;
 const MAX_TOTAL_ISSUES = 300;
 const MAX_NEIGHBOURS_PER_WAVE = 100;
 const MAX_SEARCH_TERMS = 15;
+const MAX_DECISION_REFERENCE_LABELS = 25;
 
 export function storageToText(html = '') {
   return String(html)
@@ -175,7 +176,8 @@ function buildJiraEvidenceProvenance(evidence, workItem) {
       sourceLocator: {
         type: 'structured-decision-reference',
         sourceField,
-        decisionReference: evidence?.claimText ?? null,
+        decisionReference: evidence?.referencedDecisionId ?? null,
+        jiraLabel: evidence?.referenceLabel ?? null,
       },
     };
   }
@@ -628,22 +630,34 @@ function collectNeighbourKeys(issues) {
 
 async function fetchJiraIssuesForDecisions(pages) {
   const searchTerms = getSearchTerms(pages);
-  if (searchTerms.length === 0) {
+  const allReferenceLabels = getJiraDecisionReferenceLabels(
+    (pages ?? []).map((page) => page.id)
+  );
+  const referenceLabels = allReferenceLabels.slice(0, MAX_DECISION_REFERENCE_LABELS);
+  const referenceLabelsTruncated = allReferenceLabels.length > referenceLabels.length;
+
+  if (searchTerms.length === 0 && referenceLabels.length === 0) {
     return {
       issues: [],
       matchedIssueCount: 0,
       relatedIssueCount: 0,
       searchTerms: [],
+      referenceLabels: [],
+      referenceLabelsTruncated: false,
       truncated: false,
-      searchMode: 'No extracted claims; Jira search skipped',
+      searchMode: 'No extracted claims or structured decision references; Jira search skipped',
     };
   }
 
-  const jql = `(${searchTerms.map(escapeJqlPhrase).join(' OR ')}) ORDER BY updated DESC`;
+  const jqlParts = [
+    ...searchTerms.map(escapeJqlPhrase),
+    ...referenceLabels.map((label) => `labels = "${label}"`),
+  ];
+  const jql = `(${jqlParts.join(' OR ')}) ORDER BY updated DESC`;
   const issueByKey = new Map();
   const seenPageTokens = new Set();
   let nextPageToken;
-  let truncated = false;
+  let truncated = referenceLabelsTruncated;
 
   // Follow enhanced-search continuation tokens up to the global safety cap.
   // The UI is told when the cap is reached so it never presents partial coverage as complete.
@@ -674,12 +688,16 @@ async function fetchJiraIssuesForDecisions(pages) {
   } while (nextPageToken);
 
   if (nextPageToken) truncated = true;
-  let searchMode = 'Claim-targeted Jira enhanced JQL search + linked-issue expansion';
+  let searchMode = searchTerms.length > 0 && referenceLabels.length > 0
+    ? 'Claim text and structured decision-label search + linked-issue expansion'
+    : referenceLabels.length > 0
+      ? 'Structured decision-label search + linked-issue expansion'
+      : 'Claim-targeted Jira enhanced JQL search + linked-issue expansion';
 
   // Jira enhanced JQL search can temporarily lag immediately after an issue edit.
   // If exact claim search returns nothing, inspect a bounded 30-day recent-activity
   // window and let the graph engine perform the same local evidence matching.
-  if (issueByKey.size === 0) {
+  if (issueByKey.size === 0 && searchTerms.length > 0) {
     const fallbackJql = 'updated >= -30d ORDER BY updated DESC';
     const fallbackTokens = new Set();
     let fallbackToken;
@@ -710,7 +728,9 @@ async function fetchJiraIssuesForDecisions(pages) {
       fallbackToken = next;
     } while (fallbackToken);
 
-    searchMode = 'Recent Jira activity fallback (last 30 days) + local evidence matching + linked-issue expansion';
+    searchMode = referenceLabels.length > 0
+      ? 'Recent Jira activity fallback (last 30 days) + local evidence and explicit-reference matching + linked-issue expansion'
+      : 'Recent Jira activity fallback (last 30 days) + local evidence matching + linked-issue expansion';
   }
 
   const matchedIssueCount = issueByKey.size;
@@ -746,6 +766,8 @@ async function fetchJiraIssuesForDecisions(pages) {
     matchedIssueCount,
     relatedIssueCount: Math.max(0, issues.length - matchedIssueCount),
     searchTerms,
+    referenceLabels,
+    referenceLabelsTruncated,
     truncated,
     searchMode,
   };
@@ -1659,6 +1681,21 @@ export async function checkDecisionValidity(payload = {}, actionContext = {}) {
   const graph = buildDecisionGraph(decisions, [graphWorkItem]);
   const pagesById = new Map(pages.map((page) => [String(page.id), page]));
 
+  const unresolvedDecisionReferences = (workItem.linkedDecisionIds ?? [])
+    .filter((decisionId) => !pagesById.has(String(decisionId)))
+    .map((decisionId) => {
+      const expectedLabel = `decisiontrace-decision-${decisionId}`.toLocaleLowerCase();
+      const referenceLabel = (fields.labels ?? []).find(
+        (label) => String(label).trim().toLocaleLowerCase() === expectedLabel
+      ) ?? null;
+      return {
+        decisionId: String(decisionId),
+        issueKey,
+        referenceLabel,
+        resolution: 'not-resolved-in-current-confluence-scan',
+      };
+    });
+
   const evidenceMatches = graph.decisionWorkLinks
     .filter((link) => link.workItemKey === issueKey)
     .map((link) => {
@@ -1696,6 +1733,20 @@ export async function checkDecisionValidity(payload = {}, actionContext = {}) {
     });
 
   const activeApproved = evidenceMatches.filter((item) => item.authoritative);
+  const explicitReferenceMatches = evidenceMatches.filter((item) =>
+    item.evidence.some((evidence) => evidence.evidenceType === 'explicit-reference')
+  );
+  const approvedExplicitReferenceMatches = explicitReferenceMatches.filter((item) => item.authoritative);
+  const unverifiedExplicitReferenceMatches = explicitReferenceMatches.filter((item) =>
+    !item.authoritative && !item.rejected && !item.superseded
+  );
+  const approvedActiveClaimMatches = activeApproved.filter((item) =>
+    item.evidence.some((evidence) => evidence.evidenceType === 'claim-match')
+  );
+  const unverifiedClaimMatches = evidenceMatches.filter((item) =>
+    !item.authoritative && !item.rejected && !item.superseded &&
+    item.evidence.some((evidence) => evidence.evidenceType === 'claim-match')
+  );
   const staleApproved = evidenceMatches.filter((item) => item.humanApproved && item.superseded);
   const staleApprovalMatches = evidenceMatches.filter((item) => item.staleApproval);
   const rejectedMatches = evidenceMatches.filter((item) => item.rejected && !item.superseded);
@@ -1712,7 +1763,10 @@ export async function checkDecisionValidity(payload = {}, actionContext = {}) {
   else if (staleApproved.length > 0) outcome = 'POTENTIALLY_STALE_DECISION';
   else if (staleApprovalMatches.length > 0) outcome = 'STALE_APPROVAL_REQUIRES_REVIEW';
   else if (rejectedMatches.length > 0) outcome = 'REJECTED_DECISION_MATCH';
+  else if (unresolvedDecisionReferences.length > 0 && evidenceMatches.length === 0) outcome = 'EXPLICIT_DECISION_REFERENCE_NOT_RESOLVED';
   else if (activeApproved.some((item) => item.relationship === 'mentions-selected-option')) outcome = 'ALIGNED_WITH_APPROVED_DECISION_SIGNAL';
+  else if (approvedExplicitReferenceMatches.length > 0) outcome = 'EXPLICIT_REFERENCE_TO_APPROVED_DECISION';
+  else if (unverifiedExplicitReferenceMatches.length > 0) outcome = 'EXPLICIT_REFERENCE_TO_UNVERIFIED_DECISION';
   else if (unverified.length > 0) outcome = 'UNVERIFIED_DECISION_CANDIDATE_MATCH';
 
   const linkedKeys = workItem.linkedWorkItemKeys ?? [];
@@ -1732,12 +1786,19 @@ export async function checkDecisionValidity(payload = {}, actionContext = {}) {
       commentCount,
     },
     decisionMatches: evidenceMatches,
+    unresolvedDecisionReferences,
     summary: {
       approvedActiveMatches: activeApproved.length,
       approvedSupersededMatches: staleApproved.length,
       staleApprovalMatches: staleApprovalMatches.length,
       rejectedMatches: rejectedMatches.length,
       unverifiedCandidateMatches: unverified.length,
+      approvedActiveClaimMatches: approvedActiveClaimMatches.length,
+      unverifiedClaimMatches: unverifiedClaimMatches.length,
+      explicitReferenceMatches: explicitReferenceMatches.length,
+      approvedExplicitReferenceMatches: approvedExplicitReferenceMatches.length,
+      unverifiedExplicitReferenceMatches: unverifiedExplicitReferenceMatches.length,
+      unresolvedExplicitReferences: unresolvedDecisionReferences.length,
       excludedOptionOrAmbiguousMentions: excludedMentions.length,
     },
     interpretation: {
@@ -1747,7 +1808,10 @@ export async function checkDecisionValidity(payload = {}, actionContext = {}) {
       STALE_APPROVAL_REQUIRES_REVIEW: 'The decision page has changed since it was approved. The earlier approval is no longer authoritative; a human must review the current source version.',
       REJECTED_DECISION_MATCH: 'The issue matches a decision that a human reviewer explicitly rejected. Do not treat it as an approved or authoritative decision.',
       UNVERIFIED_DECISION_CANDIDATE_MATCH: 'The issue matches a decision candidate that has not been approved by a human reviewer for its current source version. Do not treat it as authoritative.',
-      NO_DECISION_MATCH: 'No extracted decision claim matched this issue. This does not prove that the issue is unrelated.',
+      EXPLICIT_REFERENCE_TO_APPROVED_DECISION: 'A Jira label explicitly associates this issue with a currently approved decision. The association does not prove implementation, correctness, or compliance.',
+      EXPLICIT_REFERENCE_TO_UNVERIFIED_DECISION: 'A Jira label explicitly associates this issue with a decision that is not currently authoritative. The reference does not confer approval.',
+      EXPLICIT_DECISION_REFERENCE_NOT_RESOLVED: 'A Jira decision-reference label points to a page ID not present in the current Confluence discovery result. Check page visibility, discovery scope, and whether the reference is still valid.',
+      NO_DECISION_MATCH: 'No extracted decision claim or resolved structured decision reference matched this issue. This does not prove that the issue is unrelated.',
     },
     safety: {
       readOnly: true,

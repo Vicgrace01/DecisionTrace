@@ -1,0 +1,32 @@
+﻿name: Feature request
+description: Propose an improvement to decision authority or traceability.
+title: "feature: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What decision-governance or traceability problem is not handled today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: Describe the smallest useful behaviour change.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence and failure cases
+      description: Include examples, edge cases and how the result should be interpreted.
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Product invariants
+      options:
+        - label: The proposal preserves server-derived reviewer identity and independent review.
+        - label: The proposal preserves source-version/fingerprint binding.
+        - label: The proposal does not treat phrase matches as proof of implementation or compliance.
+        - label: The proposal preserves conservative Jira impact direction and coverage semantics.

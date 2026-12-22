@@ -6,10 +6,9 @@ The impact graph is a conservative dependency view, not a general graph of every
 
 ## Direct decision-to-work relationships
 
-The graph domain model accepts a structured decision reference supplied in `decisionIds`, and also creates phrase matches against extracted `USE` or `EXCLUDE` claims in the issue summary, description, comments, or labels. However, the current Forge Jira adapter sets `linkedDecisionIds` to an empty array and does not yet parse a dedicated structured-reference convention from Jira fields. Therefore, the live Forge app currently produces direct associations through phrase matching.
+The Forge Jira adapter recognises the canonical label `decisiontrace-decision-{confluencePageId}` and maps valid positive Confluence page IDs into `linkedDecisionIds`. The graph represents this as `explicit-reference` evidence with the referenced page ID and observed Jira label. It does not fabricate a `USE` claim for a structured association. Text matches against extracted `USE` or `EXCLUDE` claims remain separate evidence.
 
-A phrase match is evidence for inspection. It is not evidence that code was changed, deployed, or made compliant. A work item that matches both selected and excluded claims is classified as mixed or ambiguous and requires human review.
-
+References whose page IDs are absent from the current Confluence discovery result are retained in `unresolvedDecisionReferences`; absence from one permission-scoped scan is not proof that a page does not exist. The graph and UI must preserve this distinction.
 ## Propagating Jira edges
 
 Only two directed edge families propagate indirect impact:
