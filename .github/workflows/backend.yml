@@ -45,6 +45,9 @@ jobs:
         run: forge settings set usage-analytics false
       - name: Lint Forge manifest and modules
         run: forge lint --non-interactive
+        env:
+          FORGE_EMAIL: ${{ secrets.FORGE_EMAIL }}
+          FORGE_API_TOKEN: ${{ secrets.FORGE_API_TOKEN }}
 
       - name: Build domain package
         run: npm run build:domain
