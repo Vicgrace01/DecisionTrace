@@ -1,65 +1,62 @@
-﻿# Release and submission checklist
+# Release and Codegeist submission checklist
 
-## Verified master baseline
+## Verified release
 
-- Master commit: `7a338f95b8e9c959947d2210acdbcb542735772c`.
-- GitHub Actions run: [Backend verification #50952548739](https://github.com/Vicgrace01/DecisionTrace/actions/runs/50952548739), completed successfully on 22 December 2026.
-- Reported verification for that commit: 174 tests across 14 test files; domain build, Custom UI production build and Forge lint passed.
-- This evidence applies to the named commit and run only. It does not certify subsequent local modifications or a production deployment.
+- Submission commit: `77b19227aec584ce56272bd90e3e8ad1901dfdfd`.
+- Merged master commit: `5fd64bc7c845114b5b9610c522cd4e5e52b42160`.
+- GitHub Actions [run #17](https://github.com/Vicgrace01/decisiontrace-by-vicgrace-labs/actions/runs/51017927047): successful.
+- Backend: 184 tests passed across 14 files.
+- Domain TypeScript build, React Custom UI production build and Forge lint: passed.
+- Forge production deployment: Success on 22 December 2026 at 09:16:47 UTC, major version 2.
+- Shared signed installer: generated in Forge Developer Console; copy the current URL from the console, never reconstruct it.
 
-## Before every push
+CI validates the tested commit. Production deployment confirms deployment. Neither proves external installation or every live multi-user/Rovo/MCP workflow.
 
-- [ ] Confirm the intended branch and base commit.
-- [ ] Inspect `git status --short` and the complete diff.
-- [ ] Confirm no credentials, tokens, private keys, browser profiles, tenant exports or real customer data are included.
-- [ ] Run `npm ci` at the root.
-- [ ] Run `npm ci --prefix packages/domain`.
-- [ ] Run `npm ci --legacy-peer-deps --prefix static/hello-world`.
-- [ ] Run `npm run build:domain`.
-- [ ] Run `npm run test:backend` and record the actual test/file counts.
-- [ ] Run the Custom UI production build.
-- [ ] Run `forge lint --non-interactive`.
-- [ ] Run `git diff --check`.
-- [ ] Run `npm audit` for root, domain and Custom UI separately; record full and production-only counts. Do not use `npm audit fix --force` as a blanket repair.
-- [ ] Confirm the UI remains on the known-good CRA build unless a separate, fully tested migration is approved.
+## Future push gates
 
-## Product-contract regression gates
+- [ ] Inspect branch, working tree and complete diff.
+- [ ] Confirm no credentials, private keys, browser profiles, tenant exports or real customer data.
+- [ ] Install root, domain and Custom UI dependencies.
+- [ ] Run domain build, backend tests, Custom UI production build, Forge lint and `git diff --check`.
+- [ ] Review npm audit output separately; do not use `npm audit fix --force` as a blanket repair.
+- [ ] Preserve CRA unless a separate tested migration is approved.
 
-- [ ] Reviewer identity is derived server-side and cannot be supplied by the client.
-- [ ] Page author and current-version author cannot review their own source.
-- [ ] Approval is bound to the current source version and full canonical fingerprint.
-- [ ] Current review state and append-only event use revision conditions.
-- [ ] A source-version or digest change invalidates the earlier approval as current authority.
-- [ ] Only canonical `blocks` and parent-to-child edges propagate indirect impact.
-- [ ] Reverse blocker direction, child-to-parent direction and generic Jira links do not propagate.
-- [ ] Mixed selected/excluded matches remain ambiguous and require human interpretation.
-- [ ] Discovery and Jira retrieval expose bounds and truncation.
-- [ ] All six Rovo/MCP analysis actions remain read-oriented.
+## Product contract
 
-## Live tenant release validation
+- [ ] Server-derived reviewer identity.
+- [ ] Page author and current-version author cannot approve/reject their own source.
+- [ ] Approval bound to current source version and full canonical fingerprint.
+- [ ] Review state and append-only event use revision conditions.
+- [ ] Source change invalidates earlier approval as current authority.
+- [ ] Only canonical blocker direction and parent-to-child hierarchy propagate.
+- [ ] Reverse and generic links do not propagate.
+- [ ] Mixed selected/excluded evidence remains ambiguous.
+- [ ] Discovery and Jira retrieval expose caps and truncation.
+- [ ] Six Rovo/MCP analysis actions remain read-oriented.
 
-- [ ] Record the exact Forge deployment version and environment.
-- [ ] Confirm the target site has upgraded to that version.
-- [ ] Confirm the three review storage indexes are `ACTIVE` before relying on indexed history.
-- [ ] Confirm the DecisionTrace Guardrail agent is available when Rovo is enabled.
-- [ ] Test the six actions against labelled sandbox data.
-- [ ] Test self-review rejection, independent review, audit history and source-edit invalidation using a dedicated page and separate accounts.
-- [ ] Record live observations separately from mocked tests and seeded Judge Mode output.
+## Live tenant
 
-## Evaluator experience and submission
+- [ ] Target site uses production version.
+- [ ] Review storage indexes are `ACTIVE` before relying on indexed history.
+- [ ] DecisionTrace Guardrail is visible when Rovo is enabled.
+- [ ] Test six actions against labelled sandbox data.
+- [ ] Test self-review rejection, independent review, event history and source-edit invalidation with dedicated pages and separate accounts.
+- [ ] Record live observations separately from mocks and seeded Judge Mode.
 
-- [ ] Verify the public app installation link is usable outside the publisher's organisation.
-- [ ] Confirm the evaluator guide matches the deployed build.
-- [ ] Confirm the Judge Mode scenario loads and is visibly labelled as seeded data.
-- [ ] Confirm a real live decision can be discovered and its evidence inspected.
-- [ ] Confirm Rovo access requirements and MCP enablement limitations are explained.
-- [ ] Record a public demo under five minutes.
-- [ ] Check that every claim in the video is either visible in the product or explicitly labelled as a test/roadmap item.
-- [ ] Submit before the published deadline.
+## Codegeist submission
+
+- [ ] Replace legal contact placeholders with monitored privacy/support emails.
+- [ ] Set Privacy Policy and Terms URLs in Developer Console.
+- [ ] Set Sharing with anyone if judges outside the publisher organisation must install.
+- [ ] Copy current signed installer URL into README and Installation guide.
+- [ ] Test installation from a second Atlassian site; select Jira + Confluence.
+- [ ] Publish a YouTube demo shorter than five minutes showing the working app.
+- [ ] Label seeded data synthetic; do not imply live tenant data.
+- [ ] Select Apps for Software Teams.
+- [ ] Select Best Agents and Atlassian MCP bonuses only if the submitted build qualifies under the rules.
+- [ ] Do not select Teamwork Graph or Marketplace prizes without qualifying implementation/status.
+- [ ] Complete Devpost and submit by 9:00 PM WAT on 22 December 2026.
 
 ## Repository governance
 
-- [ ] Keep README evidence linked to a specific commit and Actions run.
-- [ ] Keep product invariants in `docs/PRODUCT_THESIS.md` and update them with relevant tests when behaviour changes.
-- [ ] Keep issue/PR templates and dependency update automation enabled.
-- [ ] The root repository currently has no licence; add one only after the owner selects the intended legal terms.
+Keep README evidence tied to exact commit and Actions run. Keep invariants in `docs/PRODUCT_THESIS.md` and update contracts/tests with behaviour changes. No root licence has been selected; do not add one without owner approval.
