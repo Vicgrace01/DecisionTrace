@@ -6,7 +6,7 @@
   "dependencies": {
     "@atlaskit/css-reset": "^6.6.2",
     "@forge/bridge": "7.5.1",
-    "react": "^16",
+    "react": "^19",
     "react-dom": "^16"
   },
   "devDependencies": {
