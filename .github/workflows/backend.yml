@@ -5,6 +5,7 @@ on:
     branches:
       - master
       - "sprint/**"
+      - "hardening/**"
   pull_request:
     branches:
       - master
@@ -34,10 +35,19 @@ jobs:
         run: npm ci --prefix packages/domain
       - name: Install Custom UI dependencies
         run: npm ci --legacy-peer-deps --prefix static/hello-world
+      - name: Install pinned Forge CLI
+        run: npm install --global @forge/cli@16.2.0
       - name: Build Custom UI resource
         run: npm run build --prefix static/hello-world
         env:
           NODE_OPTIONS: --openssl-legacy-provider
+      - name: Configure Forge CLI for CI
+        run: forge settings set usage-analytics false
+      - name: Lint Forge manifest and modules
+        run: forge lint --non-interactive
+        env:
+          FORGE_EMAIL: ${{ secrets.FORGE_EMAIL }}
+          FORGE_API_TOKEN: ${{ secrets.FORGE_API_TOKEN }}
 
       - name: Build domain package
         run: npm run build:domain

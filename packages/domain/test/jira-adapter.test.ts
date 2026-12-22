@@ -37,9 +37,13 @@ describe('Jira issue adapter', () => {
           }]
         },
         issuelinks: [
-          { outwardIssue: { key: 'PROJ-3' } },
-          { inwardIssue: { key: 'PROJ-1' } },
-          { outwardIssue: { key: 'PROJ-3' } }
+          { type: { name: 'Blocks', outward: 'blocks', inward: 'is blocked by' }, outwardIssue: { key: 'PROJ-3' } },
+          { type: { name: 'Blocks', outward: 'blocks', inward: 'is blocked by' }, inwardIssue: { key: 'PROJ-1' } },
+          { type: { name: 'Relates', outward: 'relates to', inward: 'relates to' }, outwardIssue: { key: 'PROJ-4' } },
+          { type: { name: 'Duplicates', outward: 'duplicates', inward: 'is duplicated by' }, outwardIssue: { key: 'PROJ-5' } },
+          { type: { name: 'Clones', outward: 'clones', inward: 'is cloned by' }, outwardIssue: { key: 'PROJ-6' } },
+          { outwardIssue: { key: 'PROJ-7' } },
+          { type: { name: 'Blocks', outward: 'blocks', inward: 'is blocked by' }, outwardIssue: { key: 'PROJ-3' } }
         ]
       }
     };
@@ -52,7 +56,11 @@ describe('Jira issue adapter', () => {
     expect(result.priority).toBe('high');
     expect(result.description).toBe('Connect Vendor A');
     expect(result.comments).toEqual(['Still working on this.']);
-    expect(result.linkedWorkItemKeys).toEqual(['PROJ-3', 'PROJ-1']);
+    expect(result.linkedWorkItemKeys).toEqual(['PROJ-3', 'PROJ-1', 'PROJ-4', 'PROJ-5', 'PROJ-6', 'PROJ-7']);
+    expect(result.impactLinks).toEqual([
+      { fromKey: 'PROJ-2', toKey: 'PROJ-3', relationship: 'blocks', linkTypeName: 'Blocks', outwardDescription: 'blocks', inwardDescription: 'is blocked by' },
+      { fromKey: 'PROJ-1', toKey: 'PROJ-2', relationship: 'blocks', linkTypeName: 'Blocks', outwardDescription: 'blocks', inwardDescription: 'is blocked by' },
+    ]);
     expect(result.linkedDecisionIds).toEqual([]);
   });
 
@@ -70,6 +78,12 @@ describe('Jira issue adapter', () => {
     expect(result.priority).toBe('medium');
     expect(result.comments).toEqual([]);
     expect(result.linkedWorkItemKeys).toEqual([]);
+    expect(result.impactLinks).toEqual([]);
+  });
+
+  test('maps Jira parent hierarchy metadata', () => {
+    const result = mapJiraIssueToWorkItem({ id: '10004', key: 'TASK-1', fields: { parent: { key: 'EPIC-1' } } });
+    expect(result.parentKey).toBe('EPIC-1');
   });
 
   test('maps comment arrays returned by enhanced JQL search', () => {

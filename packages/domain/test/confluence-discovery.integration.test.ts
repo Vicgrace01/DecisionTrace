@@ -46,11 +46,11 @@ vi.mock('@forge/kvs', () => ({
   Sort: { ASC: 'ASC', DESC: 'DESC' },
 }));
 
-import { checkDecisionValidity, handler } from '../../../src/index.js';
+import { checkDecisionValidity, handler, storageToText } from '../../../src/index.js';
 
 const ORIGIN = 'https://example.atlassian.net';
 const BASE_URL = `${ORIGIN}/wiki`;
-const QUERY = 'type=page AND text ~ "decision" ORDER BY lastmodified DESC';
+const QUERY = 'type=page AND (title ~ "decision" OR title ~ "ADR" OR text ~ "decision" OR text ~ "ADR" OR text ~ "final decision" OR text ~ "decision owner" OR text ~ "decision date" OR text ~ "decision status" OR text ~ "we have decided" OR text ~ "we decided" OR text ~ "the decision is" OR text ~ "decision was made" OR text ~ "approved approach" OR (title ~ "standard" AND (text ~ "approved" OR text ~ "active" OR text ~ "effective")) OR (title ~ "policy" AND (text ~ "approved" OR text ~ "active" OR text ~ "effective")) OR (title ~ "architecture" AND (text ~ "approved" OR text ~ "active" OR text ~ "effective"))) ORDER BY lastmodified DESC';
 const EXPAND = 'body.storage,version,space';
 
 const response = (body, status = 200, retryAfter = null) => ({
@@ -169,6 +169,27 @@ beforeEach(() => {
   mockState.requestCount = 0;
   mockKvsGet.mockResolvedValue(undefined);
   configureDiscovery();
+});
+
+
+describe('Confluence source text normalization', () => {
+  it('decodes em dash, en dash, and ampersand entities without mojibake', () => {
+    expect(storageToText('<p>Decision &mdash; rationale &ndash; evidence &amp; audit</p>')).toBe('Decision — rationale – evidence & audit');
+  });
+});
+
+describe('Confluence candidate discovery query', () => {
+  it('searches ADR titles and governed standard, policy, and architecture pages', async () => {
+    mockState.pages = [];
+    await scan();
+    const requestUrl = new URL(String(mockRequestConfluence.mock.calls[0][0]), ORIGIN);
+    const cql = requestUrl.searchParams.get('cql') ?? '';
+    expect(cql).toContain('title ~ "ADR"');
+    expect(cql).toContain('text ~ "approved approach"');
+    expect(cql).toContain('title ~ "standard"');
+    expect(cql).toContain('title ~ "policy"');
+    expect(cql).toContain('title ~ "architecture"');
+  });
 });
 
 describe('Confluence discovery pagination', () => {

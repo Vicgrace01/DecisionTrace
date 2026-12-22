@@ -5,7 +5,7 @@ modules:
       resolver:
         function: resolver
       viewportSize: medium
-      title: DecisionTrace
+      title: DecisionTrace for Atlassian
       icon: https://developer.atlassian.com/platform/forge/images/issue-panel-icon.svg
 
   macro:
@@ -14,7 +14,7 @@ modules:
       resolver:
         function: resolver
       viewportSize: large
-      title: DecisionTrace Register
+      title: DecisionTrace for Atlassian Register
 
   confluence:globalPage:
     - key: decisiontrace-command-center
@@ -22,7 +22,7 @@ modules:
       resolver:
         function: resolver
       route: decision-center
-      title: DecisionTrace Command Center
+      title: DecisionTrace for Atlassian Command Center
 
   function:
     - key: resolver
@@ -60,7 +60,7 @@ modules:
       followUpPrompt: Inspect the quoted evidence or review the source decision.
   rovo:mcp:
     - key: decisiontrace-mcp
-      name: DecisionTrace
+      name: DecisionTrace for Atlassian
       tools:
         - decisiontrace-check-validity
         - decisiontrace-search-decisions

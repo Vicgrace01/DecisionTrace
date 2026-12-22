@@ -6,8 +6,32 @@ export interface BlastRadiusInput {
 }
 
 export function computeBlastRadius(input: BlastRadiusInput): BlastRadiusResult {
+  const normalizeKey = (value: string) => value.trim().toUpperCase();
   const byKey = new Map<string, WorkItem>();
-  for (const wi of input.workItems) byKey.set(wi.key, wi);
+  for (const wi of input.workItems) byKey.set(normalizeKey(wi.key), wi);
+
+  const outgoingByKey = new Map<string, Set<string>>();
+  for (const item of input.workItems) {
+    for (const link of item.impactLinks ?? []) {
+      const outward = String(link.outwardDescription ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+      const inward = String(link.inwardDescription ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+      if (link.relationship !== 'blocks' || outward !== 'blocks' || inward !== 'is blocked by') continue;
+      const fromKey = normalizeKey(link.fromKey);
+      const toKey = normalizeKey(link.toKey);
+      if (!byKey.has(fromKey) || !byKey.has(toKey) || fromKey === toKey) continue;
+      const outgoing = outgoingByKey.get(fromKey) ?? new Set<string>();
+      outgoing.add(toKey);
+      outgoingByKey.set(fromKey, outgoing);
+    }
+    // Build a canonical parent -> child edge from Jira hierarchy metadata.
+    const parentKey = item.parentKey ? normalizeKey(item.parentKey) : "";
+    const childKey = normalizeKey(item.key);
+    if (parentKey && parentKey !== childKey && byKey.has(parentKey)) {
+      const children = outgoingByKey.get(parentKey) ?? new Set<string>();
+      children.add(childKey);
+      outgoingByKey.set(parentKey, children);
+    }
+  }
 
   const visited = new Set<string>();
   const entries: BlastRadiusEntry[] = [];
@@ -18,8 +42,8 @@ export function computeBlastRadius(input: BlastRadiusInput): BlastRadiusResult {
 
   while (queue.length > 0) {
     const { item, depth, path } = queue.shift()!;
-    if (visited.has(item.key)) continue;
-    visited.add(item.key);
+    if (visited.has(normalizeKey(item.key))) continue;
+    visited.add(normalizeKey(item.key));
     entries.push({
       workItemKey: item.key,
       summary: item.summary,
@@ -32,9 +56,9 @@ export function computeBlastRadius(input: BlastRadiusInput): BlastRadiusResult {
       depth,
       path,
     });
-    for (const childKey of item.linkedWorkItemKeys) {
+    for (const childKey of outgoingByKey.get(normalizeKey(item.key)) ?? []) {
       const child = byKey.get(childKey);
-      if (child && !visited.has(child.key)) {
+      if (child && !visited.has(normalizeKey(child.key))) {
         queue.push({ item: child, depth: depth + 1, path: [...path, child.key] });
       }
     }
