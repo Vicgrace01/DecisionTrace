@@ -633,3 +633,64 @@
 .cc-review-history-error { padding: 8px 10px; border: 1px solid #ecd3d3; border-radius: 7px; background: #fff5f5; color: #9a4545; font-size: 10px; }
 .cc-review-history-more { justify-self: start; padding: 7px 10px; border: 1px solid #dce4ef; border-radius: 7px; background: #fff; color: #536781; font-size: 10px; font-weight: 750; cursor: pointer; }
 .cc-review-history-more:disabled { opacity: .55; cursor: wait; }
+
+/* Explicit Jira-to-decision association guidance */
+.cc-reference-hint {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px 16px;
+  margin: 16px 0;
+  padding: 14px 16px;
+  border: 1px solid #dce5ef;
+  border-radius: 9px;
+  background: #f8fafc;
+}
+.cc-reference-hint strong,
+.cc-reference-hint span,
+.cc-reference-hint small { display: block; }
+.cc-reference-hint strong { color: #263d5c; font-size: 11px; }
+.cc-reference-hint span { margin-top: 4px; color: #75849a; font-size: 10px; line-height: 1.5; }
+.cc-reference-hint code { padding: 7px 9px; border: 1px solid #dce5ef; border-radius: 6px; background: #fff; color: #294e7a; font-size: 10px; white-space: nowrap; }
+.cc-reference-hint small { grid-column: 1 / -1; color: #8591a3; font-size: 9px; line-height: 1.5; }
+@media (max-width: 640px) {
+  .cc-reference-hint { grid-template-columns: minmax(0, 1fr); }
+  .cc-reference-hint code { width: fit-content; max-width: 100%; overflow-wrap: anywhere; white-space: normal; }
+}
+@media (prefers-color-scheme: dark) {
+  .cc-reference-hint { background: #202b3b; border-color: #3b4a60; }
+  .cc-reference-hint strong { color: #e2eaf5; }
+  .cc-reference-hint span, .cc-reference-hint small { color: #a0aec1; }
+  .cc-reference-hint code { color: #c5dcfb; background: #26364c; border-color: #43536b; }
+}
+
+/* Structured-reference diagnostics and impact evidence */
+.cc-impact-evidence { display: grid; gap: 5px; margin-top: 8px; }
+.cc-impact-evidence > div { display: grid; gap: 3px; padding: 7px 9px; border-left: 2px solid #7897bd; border-radius: 0 5px 5px 0; background: #f6f8fb; }
+.cc-impact-evidence small { color: #536c8b; font-size: 9px; font-weight: 800; letter-spacing: .04em; }
+.cc-impact-evidence span { color: #66758a; font-size: 10px; line-height: 1.45; }
+.cc-unresolved-references { display: grid; gap: 12px; margin: 14px 0; padding: 14px 16px; border: 1px solid #ead8b8; border-radius: 9px; background: #fffaf1; }
+.cc-unresolved-references strong { color: #76531d; font-size: 11px; }
+.cc-unresolved-references p { margin: 4px 0 0; color: #826d4d; font-size: 10px; line-height: 1.5; }
+.cc-unresolved-reference-list { display: grid; gap: 7px; }
+.cc-unresolved-reference-list article { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 10px; padding: 8px 10px; border: 1px solid #efe4d0; border-radius: 6px; background: rgba(255,255,255,.75); }
+.cc-unresolved-reference-list article > strong { color: #354b67; }
+.cc-unresolved-reference-list code { justify-self: start; max-width: 100%; overflow-wrap: anywhere; color: #72511d; font-size: 10px; }
+.cc-unresolved-reference-list small { grid-column: 1 / -1; color: #8e7d63; font-size: 9px; }
+.cc-unresolved-references > small { color: #8e7d63; font-size: 9px; }
+@media (max-width: 640px) {
+  .cc-unresolved-reference-list article { grid-template-columns: minmax(0, 1fr); }
+  .cc-unresolved-reference-list small { grid-column: 1; }
+}
+@media (prefers-color-scheme: dark) {
+  .cc-impact-evidence > div { background: #202b3b; border-left-color: #7799c3; }
+  .cc-impact-evidence small { color: #bfd2ed; }
+  .cc-impact-evidence span { color: #aab8cc; }
+  .cc-unresolved-references { background: #2d2a23; border-color: #665333; }
+  .cc-unresolved-references strong { color: #f0d59e; }
+  .cc-unresolved-references p, .cc-unresolved-references > small { color: #cbb994; }
+  .cc-unresolved-reference-list article { background: #353127; border-color: #665a42; }
+  .cc-unresolved-reference-list article > strong { color: #d7e0ed; }
+  .cc-unresolved-reference-list code { color: #f0d59e; }
+  .cc-unresolved-reference-list small { color: #c4b38d; }
+}

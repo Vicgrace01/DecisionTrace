@@ -82,6 +82,82 @@ describe("DecisionTrace decision graph", () => {
     expect(graph.decisionWorkLinks).toHaveLength(1);
     expect(graph.decisionWorkLinks[0].evidenceStrength).toBe("explicit");
     expect(graph.decisionWorkLinks[0].relationship).toBe("explicit-reference");
+    expect(graph.decisionWorkLinks[0].matchedClaims).toEqual([]);
+    expect(graph.decisionWorkLinks[0].evidence).toEqual([
+      expect.objectContaining({
+        evidenceType: "explicit-reference",
+        sourceField: "explicit-reference",
+        referencedDecisionId: authenticationDecision.id,
+        referenceLabel: null,
+      }),
+    ]);
+    expect(graph.decisionWorkLinks[0].evidence[0]).not.toHaveProperty("claimKind");
+    expect(graph.decisionWorkLinks[0].evidence[0]).not.toHaveProperty("claimText");
+
+    const impact = calculateBlastRadius(graph, authenticationDecision.id);
+    expect(impact.affectedItems[0].directEvidence[0].evidenceType).toBe("explicit-reference");
+  });
+
+  it("preserves the exact Jira label as reference provenance", () => {
+    const decision = { ...authenticationDecision, id: "5144577" };
+    const graph = buildDecisionGraph(
+      [decision],
+      [{
+        key: "AUTH-5",
+        summary: "Refactor login configuration",
+        labels: ["DecisionTrace-Decision-5144577"],
+        decisionIds: [decision.id],
+      }]
+    );
+
+    expect(graph.decisionWorkLinks[0].evidence[0]).toMatchObject({
+      evidenceType: "explicit-reference",
+      referenceLabel: "DecisionTrace-Decision-5144577",
+    });
+  });
+
+  it("keeps an explicit reference separate when the same issue also matches a decision claim", () => {
+    const decision = { ...authenticationDecision, id: "5144577" };
+    const graph = buildDecisionGraph(
+      [decision],
+      [{
+        key: "AUTH-7",
+        summary: "Migrate login gateway to Vendor B",
+        labels: ["decisiontrace-decision-5144577"],
+        decisionIds: [decision.id],
+      }]
+    );
+
+    const link = graph.decisionWorkLinks[0];
+    expect(link.relationship).toBe("mentions-selected-option");
+    expect(link.matchedClaims).toEqual([{ kind: "USE", text: "Vendor B" }]);
+    expect(link.evidence.map((item) => item.evidenceType).sort()).toEqual([
+      "claim-match",
+      "explicit-reference",
+    ]);
+  });
+
+  it("retains a reference whose decision is outside the current discovery set", () => {
+    const graph = buildDecisionGraph(
+      [authenticationDecision],
+      [{
+        key: "AUTH-6",
+        summary: "Refactor login configuration",
+        labels: ["decisiontrace-decision-9999999"],
+        decisionIds: ["9999999"],
+      }]
+    );
+
+    expect(graph.decisionWorkLinks).toHaveLength(0);
+    expect(graph.unresolvedDecisionReferences).toEqual([
+      {
+        id: "AUTH-6::9999999",
+        decisionId: "9999999",
+        workItemKey: "AUTH-6",
+        referenceLabel: "decisiontrace-decision-9999999",
+      },
+    ]);
+    expect(graph.stats.unresolvedReferenceCount).toBe(1);
   });
 
   it("traverses linked Jira work and reports direct and indirect impact", () => {

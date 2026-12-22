@@ -77,6 +77,18 @@ function ImpactList({ impact, onOpenIssue }) {
                 ))}
               </div>
             )}
+            {item.directEvidence?.length > 0 && (
+              <div className="cc-impact-evidence">
+                {item.directEvidence.map((evidence, index) => (
+                  <div key={`${item.key}-evidence-${index}`}>
+                    <small>{evidence.evidenceType === 'explicit-reference'
+                      ? `EXPLICIT JIRA REFERENCE · ${evidence.referenceLabel || evidence.referencedDecisionId}`
+                      : `${evidence.claimKind} CLAIM · ${evidence.sourceField}`}</small>
+                    <span>{evidence.excerpt}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
           <div className="cc-impact-side">
             <span>{item.status || 'Status unavailable'}</span>
@@ -85,6 +97,29 @@ function ImpactList({ impact, onOpenIssue }) {
         </article>
       ))}
     </div>
+  );
+}
+
+function UnresolvedReferencePanel({ references = [] }) {
+  if (!references.length) return null;
+
+  return (
+    <section className="cc-unresolved-references">
+      <div>
+        <strong>Jira references not resolved in this Confluence scan</strong>
+        <p>These labels point to page IDs absent from the current discovery result. The page may be outside the search scope or unavailable to the current user; this is not proof that the page does not exist.</p>
+      </div>
+      <div className="cc-unresolved-reference-list">
+        {references.slice(0, 25).map((reference) => (
+          <article key={`${reference.workItemKey}-${reference.decisionId}`}>
+            <strong>{reference.workItemKey}</strong>
+            <code>{reference.referenceLabel || `decisiontrace-decision-${reference.decisionId}`}</code>
+            <small>Page ID {reference.decisionId} · not resolved in current scan</small>
+          </article>
+        ))}
+      </div>
+      {references.length > 25 && <small>{references.length - 25} additional unresolved references omitted from this view.</small>}
+    </section>
   );
 }
 
@@ -110,7 +145,9 @@ function RelationshipList({ links, workItems, onOpenIssue }) {
               <small>{link.evidenceStrength === 'explicit' ? 'Explicit reference' : 'Phrase match — inspect context'}</small>
               {link.evidence?.map((evidence, index) => (
                 <blockquote key={`${link.id}-${index}`}>
-                  <span>{evidence.claimKind} · {evidence.sourceField}</span>
+                  <span>{evidence.evidenceType === 'explicit-reference'
+                    ? `STRUCTURED REFERENCE · ${evidence.referenceLabel || evidence.referencedDecisionId}`
+                    : `${evidence.claimKind} CLAIM · ${evidence.sourceField}`}</span>
                   “{evidence.excerpt}”
                 </blockquote>
               ))}
@@ -119,7 +156,7 @@ function RelationshipList({ links, workItems, onOpenIssue }) {
           </article>
         );
       })}
-      <p className="cc-caveat">A phrase match establishes a possible relationship, not proof that the issue implements or violates the decision.</p>
+      <p className="cc-caveat">A phrase match is a possible textual relationship; an explicit reference is a user-authored association. Neither proves implementation, correctness, or compliance.</p>
     </div>
   );
 }
@@ -490,7 +527,7 @@ function CommandCenter() {
               <section className="cc-stats">
                 <StatCard label="PAGES SCANNED" value={data ? data.scannedCount : '—'} note={data?.sourceCoverage?.confluence?.searchTruncated ? 'Partial Confluence coverage' : 'Confluence search results'} icon="▤" accent="blue" />
                 <StatCard label="DECISION CANDIDATES" value={data ? data.count : '—'} note={`${reviewCount} awaiting human review`} icon="◈" accent="purple" />
-                <StatCard label="JIRA ISSUES ANALYSED" value={data ? data.jira.issueCount : '—'} note={data?.jira?.searchTruncated ? 'Search capped; partial coverage' : 'Claim-targeted + linked issues'} icon="J" accent="teal" />
+                <StatCard label="JIRA ISSUES ANALYSED" value={data ? data.jira.issueCount : '—'} note={data?.jira?.searchTruncated ? 'Search capped; partial coverage' : 'Claim evidence + explicit references + linked issues'} icon="J" accent="teal" />
                 <StatCard label="POTENTIAL RELATIONSHIPS" value={data ? graph?.stats?.directRelationshipCount ?? 0 : '—'} note="Phrase mentions or explicit references" icon="⌘" accent="amber" />
               </section>
 
@@ -528,6 +565,8 @@ function CommandCenter() {
                   </> : <div className="cc-empty-inline">Select a candidate to inspect its source.</div>}
                 </article>
               </section>
+
+              <UnresolvedReferencePanel references={graph?.unresolvedDecisionReferences ?? []} />
 
               <section className="cc-panel cc-register-panel">
                 <div className="cc-register-heading"><div><span className="cc-section-kicker">BLAST RADIUS</span><h3>{selected ? `Related work for ${selected.title}` : 'Related work'}</h3><p>Direct decision matches and downstream work reached through blocking links or parent-child hierarchy. A dependency is not a compliance verdict.</p></div><span className="cc-count">{selectedImpact?.totalCount ?? 0} related issues</span></div>
@@ -574,6 +613,12 @@ function CommandCenter() {
               <div className="cc-register-heading"><div><span className="cc-section-kicker">DEPENDENCY TRAVERSAL</span><h3>Impact graph</h3><p>Direct decision matches and downstream work reached through blocking links or parent-child hierarchy, ordered by shortest path.</p></div><span className="cc-count">{selectedImpact?.totalCount ?? 0} related nodes</span></div>
               <div className="cc-table-tools"><label className="cc-detail-label" htmlFor="cc-decision-select">SELECT DECISION</label><select id="cc-decision-select" className="cc-decision-select" value={selected?.id ?? ''} onChange={(event) => setSelectedId(event.target.value)}><option value="">Select a decision</option>{candidates.map((page) => <option value={page.id} key={page.id}>{page.title}</option>)}</select></div>
               {selected && <div className="cc-impact-summary"><div><strong>{selectedImpact?.directCount ?? 0}</strong><span>Direct matches</span></div><div><strong>{selectedImpact?.indirectCount ?? 0}</strong><span>Indirectly connected</span></div><div><strong>{selectedImpact?.totalCount ?? 0}</strong><span>Total related work</span></div></div>}
+              {selected && <div className="cc-reference-hint">
+                <div><strong>Link Jira work to this decision explicitly</strong><span>Use this label on an issue that intentionally references the selected Confluence decision.</span></div>
+                <code>decisiontrace-decision-{selected.id}</code>
+                <small>This creates an explicit association, not proof of implementation or compliance. Phrase matches remain available separately.</small>
+              </div>}
+              <UnresolvedReferencePanel references={graph?.unresolvedDecisionReferences ?? []} />
               <ImpactList impact={selectedImpact} onOpenIssue={openUrl} />
             </section>
           )}

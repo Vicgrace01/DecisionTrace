@@ -1,61 +1,109 @@
-# DecisionTrace for Atlassian
+﻿# DecisionTrace for Atlassian
 
-**Evidence-grounded decision governance for Jira and Confluence.**
+[![Backend verification](https://github.com/Vicgrace01/DecisionTrace/actions/workflows/backend.yml/badge.svg?branch=master)](https://github.com/Vicgrace01/DecisionTrace/actions/workflows/backend.yml)
 
-DecisionTrace for Atlassian connects decisions recorded in Confluence with Jira work that may implement, depend on, or conflict with them. It distinguishes phrase-based claim matches from independently reviewed, current decision authority, and exposes the evidence and coverage behind each result.
+**Source-bound decision authority and directional impact for Jira and Confluence.**
+
+DecisionTrace checks whether a Confluence decision has current, independently reviewed authority, then traces related Jira work with quoted evidence, typed dependency paths and explicit coverage. It is designed for the gap between *what an organisation decided* and *whether the work in progress still follows that decision*.
 
 > A phrase match is a signal for inspection, not proof of implementation, compliance, or approval.
 
-## What it does
+## The problem it solves
 
-- **Decision discovery:** finds candidate decision pages and reports bounded search coverage rather than silently treating partial results as complete.
-- **Claim extraction:** identifies selected (`USE`) and excluded (`EXCLUDE`) options with supporting source quotations.
-- **Source integrity:** computes a SHA-256 fingerprint bound to the Confluence page identity, title, space, source version, and full storage body.
-- **Independent review governance:** validates reviewer identity against both the page author and current-version author; binds approval to the exact current source version and fingerprint.
-- **Stale approval detection:** treats a changed source version or digest as invalidating the earlier approval for current decision authority.
-- **Directed impact analysis:** propagates impact only along typed Jira `blocks` relationships and parent-to-child hierarchy. Generic relationships such as `relates to`, `duplicates`, and `clones` remain contextual and do not inflate the impact graph.
-- **Rovo and MCP access:** exposes six read-oriented actions through the DecisionTrace Guardrail agent and the app's MCP module.
-- **Audit history:** stores review state and append-only review events in Forge storage, with conditional writes to prevent competing reviewers from silently overwriting one another.
+A Confluence page can still say `Active` after its content has changed. Jira issues can continue moving while the decision they refer to is rejected, superseded, or awaiting review. A list of decisions does not establish who authorised the current source, and a generic issue-link graph can exaggerate downstream impact.
 
-## Atlassian surfaces
+DecisionTrace puts three controls in one workflow:
 
-The Forge app provides Jira and Confluence surfaces, a DecisionTrace Command Center, the **DecisionTrace Guardrail** Rovo agent, and the following MCP actions:
+1. **Authority:** the reviewer is authenticated by Forge, checked against the page author and current-version author, and cannot approve their own source.
+2. **Provenance:** approval is bound to the current Confluence page version and a SHA-256 fingerprint of its canonical source. A changed version or digest makes the prior approval stale for current authority.
+3. **Consequence:** decision claims are traced to Jira work, then impact is propagated only through supported directional `blocks` relationships and parent-to-child hierarchy.
 
-1. `decisiontrace-search-decisions`
-2. `decisiontrace-get-decision-evidence`
-3. `decisiontrace-get-review-status`
-4. `decisiontrace-get-decision-impact`
-5. `decisiontrace-find-stale-approvals`
-6. `decisiontrace-check-validity`
+## Product workflow
 
-The MCP actions are read-oriented. Review submission is a separate governed operation that writes review state and an audit event to Forge storage; it does not edit Jira issues or Confluence page content.
+```mermaid
+flowchart TD
+    A[Confluence decision page] --> B[Candidate discovery and claim extraction]
+    B --> C[Independent reviewer check]
+    C --> D[Version and SHA-256 source binding]
+    D --> E[Current review state and append-only audit event]
+    E --> F[Jira claim evidence]
+    F --> G[Directional impact graph]
+    G --> H[Command Center and Rovo / MCP analysis]
+    I[Source edit] --> J[Prior approval no longer matches current source]
+    J --> C
+```
 
-## Trust model
+### What the system verifies
 
-A page labelled `Active` or `Proposed` is not authoritative by itself. Authority requires a valid current review, verified reviewer independence, and an unchanged source version and digest. Superseded, retired, rejected, legacy, malformed, or stale records do not become authoritative through page labels or text matches.
+- Candidate discovery reports scanned pages, unique records, duplicates, candidate counts and truncation rather than silently claiming complete coverage.
+- Claims are extracted as selected (`USE`) and excluded (`EXCLUDE`) options with source quotations.
+- Review identity comes from authenticated Forge request context, not client-supplied identity.
+- Review submission checks permission to update the page and rejects the page author and current-version author as reviewers.
+- The current review record and append-only event are written with revision conditions to prevent silent concurrent overwrite.
+- Rovo and MCP expose six read-oriented analysis actions. Review submission is a separate governed resolver operation.
 
-Relationship evidence is classified separately:
+### The six Rovo / MCP actions
 
-- **Claim match:** extracted decision claim text appears in a Jira summary, description, comment, or label.
-- **Mixed or ambiguous:** selected and excluded claims both match; human inspection is required.
+| Action | What it returns |
+|---|---|
+| `decisiontrace-search-decisions` | Visible decision candidates, extracted claims, trust state and scan coverage |
+| `decisiontrace-get-decision-evidence` | Current source version, SHA-256 fingerprint, claims and source evidence |
+| `decisiontrace-get-review-status` | Whether a current independent source-bound review exists |
+| `decisiontrace-get-decision-impact` | Direct claim evidence and supported indirect Jira impact |
+| `decisiontrace-find-stale-approvals` | Approvals that no longer match the current source, with scan coverage |
+| `decisiontrace-check-validity` | Decision evidence and review state relevant to a Jira issue |
 
-The domain graph can represent structured decision references when supplied by a caller, but the current Forge Jira adapter does not yet extract a dedicated reference convention from Jira fields. Live app associations currently rely on phrase-based claim matches.
+## Why DecisionTrace is different
 
-Indirect impact is directional: an issue that blocks another issue can propagate impact to the blocked issue; a parent can propagate impact to its child issues. The reverse directions are not inferred. Generic Jira link types do not propagate impact. See [the decision graph contract](docs/DECISION_GRAPH_CONTRACT.md).
+DecisionTrace is not another ADR index, meeting summariser, or natural-language contradiction detector. Its central object is **the authority of a decision at a specific source revision**. It then connects that authority to a conservative, directional view of Jira work.
+
+The distinguishing combination is:
+
+- independent reviewer verification against both page authorship and current-version authorship;
+- approval bound to page identity, source version and complete canonical source fingerprint;
+- explicit stale-authority handling after a source change;
+- append-only review history and conditional writes;
+- impact traversal that preserves Jira link direction and refuses to treat generic links as dependencies;
+- consistent trust and evidence semantics across the Command Center, Rovo agent and MCP actions.
+
+See [the product thesis and invariants](docs/PRODUCT_THESIS.md) for the system contract and the intentionally excluded claims.
+
+## Evaluate the product
+
+**Start with [the evaluator guide](docs/EVALUATOR_GUIDE.md).** It gives the quickest route through the seeded Judge Mode scenario, the live Command Center, the independent-review workflow and the Rovo actions.
+
+- [Four-minute demo flow](docs/DEMO.md)
+- [Installation and evaluator setup](docs/INSTALLATION.md)
+- [Rovo / MCP action reference](docs/MCP_REFERENCE.md)
+- [Security and trust model](docs/SECURITY.md)
+
+The seeded Judge Mode scenario is explicitly labelled demo data. It demonstrates deterministic supersession and graph behaviour; it does not read or modify a judge's Jira or Confluence records. Live tenant checks must be evaluated separately.
+
+## Trust boundaries and current limitations
+
+- Jira issues can explicitly reference a Confluence decision with the label `decisiontrace-decision-<page-id>`. Phrase-based claim matching remains available as a separate evidence path. The label establishes an explicit association, not proof of implementation.
+- A claim match does not prove that code changed, a release was deployed, or a system is compliant.
+- Indirect impact is limited to canonical Jira `blocks` edges and parent-to-child hierarchy. Other link types remain contextual and do not expand the impact set.
+- Discovery and issue retrieval are bounded and permission-scoped. Partial coverage must not be interpreted as a complete scan.
+- DecisionTrace does not currently block Jira workflow transitions or validate source-code diffs against a decision.
+- Sandbox records and seeded scenarios are not customer adoption or production evidence.
+- The project is not claiming Atlassian Marketplace certification.
+
+The detailed limits and safe interpretation rules are in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 ## Architecture
 
-- `src/index.js`: Forge resolvers, authenticated Jira/Confluence retrieval, review workflows, Rovo action handlers, and response shaping.
-- `packages/domain/src/`: deterministic domain logic for claim extraction, decision graphs, blast radius, lifecycle precedence, review governance, supersession, and Jira adaptation.
-- `packages/domain/test/`: unit and integration tests for governance, resolver authorization, pagination, MCP handlers, lifecycle, and graph behavior.
-- `static/hello-world/`: Forge Custom UI application, including the Command Center.
-- `manifest.yml`: Forge modules, functions, Rovo agent, MCP tool declarations, permissions, and resources.
+- `src/index.js` â€” Forge resolvers, authenticated Jira / Confluence retrieval, review operations and Rovo handlers.
+- `packages/domain/src/` â€” deterministic claim, lifecycle, governance, graph and impact logic.
+- `packages/domain/test/` â€” domain, resolver, pagination, governance and graph regression tests.
+- `static/hello-world/` â€” React Custom UI, Command Center and seeded Judge Mode.
+- `manifest.yml` â€” Forge surfaces, permissions, Rovo agent, MCP actions and storage entities.
 
-See [Architecture](docs/ARCHITECTURE.md), [Security](docs/SECURITY.md), [Installation](docs/INSTALLATION.md), [MCP reference](docs/MCP_REFERENCE.md), [Decision graph contract](docs/DECISION_GRAPH_CONTRACT.md), [Testing](docs/TESTING.md), and [Limitations](docs/LIMITATIONS.md).
+Reference documents: [architecture](docs/ARCHITECTURE.md), [review governance](docs/REVIEW_GOVERNANCE.md), [decision graph contract](docs/DECISION_GRAPH_CONTRACT.md), [security](docs/SECURITY.md), [testing](docs/TESTING.md), [limitations](docs/LIMITATIONS.md).
 
-## Development and verification
+## Build and verify
 
-Requirements: Node.js 24, npm, and the Atlassian Forge CLI (the CI workflow pins Forge CLI 16.2.0).
+Requirements: Node.js 24, npm and Atlassian Forge CLI 16.2.0.
 
 ```powershell
 npm ci
@@ -64,41 +112,18 @@ npm ci --legacy-peer-deps --prefix static/hello-world
 npm run build:domain
 npm run test:backend
 npm --prefix .\static\hello-world run build
-forge lint
+forge lint --non-interactive
+git diff --check
 ```
 
-Deploy to a Forge development environment only after validating the target site and environment:
+The GitHub Actions workflow runs the Custom UI production build, Forge lint, domain build and backend tests on pushes and pull requests. See [Testing](docs/TESTING.md) for regression requirements and live-tenant checks.
 
-```powershell
-forge deploy -e development
-```
+## Verified repository snapshot
 
-The development installation must have the required Jira and Confluence products, user permissions, and Forge scopes. Rovo agent discovery and external MCP client availability are separate from successful Forge deployment; external MCP access may require site- or organisation-admin enablement.
+**Verified on 22 December 2026:** `master` at `7a338f95b8e9c959947d2210acdbcb542735772c`; GitHub Actions run [#50952548739](https://github.com/Vicgrace01/DecisionTrace/actions/runs/50952548739) completed successfully. The run reported **174 tests passing across 14 test files**, with the domain build, Custom UI production build and Forge lint passing.
 
-## Verified development snapshot
+This is evidence for that specific commit and CI run. It is not a claim that a different local working tree, later commit, production deployment or external installation has passed the same checks. Live deployment, Rovo availability and storage-index activation must be verified independently.
 
-The v5.8.0 development snapshot was deployed successfully. The reported automated verification was 165 tests passing across 13 test files, successful domain and Custom UI builds, and clean Forge lint. The configured Forge review-storage indexes were reported `ACTIVE`. Those figures describe the baseline before this hardening change; the hardening branch must pass the updated checks before release.
+## Licensing
 
-A live sandbox validation used a Confluence test decision and a Jira issue explicitly labelled as a sandbox test and **not production work**. The selected decision returned one direct claim-match relationship and zero indirect impacts. A second candidate also matched the issue during validity analysis. These are test observations, not production traction or a tenant-wide completeness claim. Tenant-specific page IDs and issue keys are intentionally omitted from the public documentation.
-
-The deployed version was reported eligible for the Runs on Atlassian program. Eligibility is not certification.
-
-## Known boundaries
-
-- Discovery is permission-scoped and bounded by explicit result and page caps.
-- Candidate discovery is not a guarantee that every relevant decision page has been authored in a detectable format.
-- Claim matches do not prove code changes, deployed behavior, or compliance.
-- A Jira issue can match more than one candidate decision. Conflicting or overlapping candidates require human resolution.
-- A zero stale-approval result means no stale approvals were found in the scanned candidate set; it does not mean a current approval exists.
-- Review authority depends on verified reviewer identity and a current source fingerprint, not a page status label.
-- Only canonical `blocks` edges and parent-to-child hierarchy propagate indirect impact. Other Jira relationships are not treated as dependency evidence.
-
-See [Limitations](docs/LIMITATIONS.md) for the current caps and non-goals.
-
-## Repository and licensing
-
-This repository is named `DecisionTrace` on GitHub and the app is presented as **DecisionTrace for Atlassian** to distinguish it from other projects using the same name. This label does not assert trademark ownership or exclusivity. The repository currently has no root `LICENSE` file; do not assume the package metadata alone grants permission to reuse the repository.
-
-## Project status
-
-DecisionTrace for Atlassian is an actively developed Forge application. Verification statements describe specific checked snapshots and must not be interpreted as a Marketplace certification or a claim of production adoption.
+There is currently no root `LICENSE` file. The repository owner has not selected a licence. Do not assume that the repository is licensed for reuse until a licence is explicitly added.

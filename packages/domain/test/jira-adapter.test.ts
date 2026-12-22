@@ -1,5 +1,6 @@
-import { describe, expect, test } from 'vitest';
-import { mapJiraIssueToWorkItem } from '../src/jira-adapter.js';
+﻿import { describe, expect, test } from 'vitest';
+import { getJiraDecisionReferenceLabels, mapJiraIssueToWorkItem } from '../src/jira-adapter.js';
+import { buildDecisionGraph } from '../src/decision-graph.js';
 
 describe('Jira issue adapter', () => {
   test('maps issue fields, comments and relationships', () => {
@@ -64,6 +65,59 @@ describe('Jira issue adapter', () => {
     expect(result.linkedDecisionIds).toEqual([]);
   });
 
+  test('maps canonical DecisionTrace labels to explicit Confluence decision IDs', () => {
+    const result = mapJiraIssueToWorkItem({
+      id: '10005',
+      key: 'PROJ-5',
+      fields: {
+        labels: [
+          'decisiontrace-decision-5144577',
+          'DecisionTrace-Decision-5144577',
+          'decisiontrace-decision-6553601',
+          'decisiontrace-decision-0',
+          'decisiontrace-decision-0514577',
+          'decisiontrace-decision-not-a-page',
+          'unrelated-label',
+        ],
+      },
+    });
+
+    expect(result.linkedDecisionIds).toEqual(['5144577', '6553601']);
+  });
+
+  test('builds safe, unique Jira reference labels from numeric Confluence page IDs', () => {
+    expect(getJiraDecisionReferenceLabels([
+      '5144577', 5144577, '6553601', '0', '0514577', 'not-a-page', 9007199254740992,
+    ])).toEqual([
+      'decisiontrace-decision-5144577',
+      'decisiontrace-decision-6553601',
+    ]);
+  });
+
+  test('carries an explicit Jira label into an explicit decision-graph relationship', () => {
+    const mapped = mapJiraIssueToWorkItem({
+      key: 'AUTH-9',
+      fields: {
+        summary: 'Refactor login configuration without repeating the decision wording',
+        labels: ['decisiontrace-decision-5144577'],
+      },
+    });
+    const graph = buildDecisionGraph(
+      [{
+        id: '5144577', title: 'Authentication provider', status: 'Active',
+        approvalState: 'approved', claims: [{ kind: 'USE', text: 'Vendor B' }],
+      }],
+      [{
+        key: mapped.key, summary: mapped.summary, description: mapped.description,
+        comments: mapped.comments, decisionIds: mapped.linkedDecisionIds,
+      }]
+    );
+
+    expect(graph.decisionWorkLinks).toHaveLength(1);
+    expect(graph.decisionWorkLinks[0].relationship).toBe('explicit-reference');
+    expect(graph.decisionWorkLinks[0].evidenceStrength).toBe('explicit');
+  });
+
   test('handles missing optional Jira fields', () => {
     const result = mapJiraIssueToWorkItem({
       id: '10002',
@@ -77,6 +131,7 @@ describe('Jira issue adapter', () => {
     expect(result.status).toBe('todo');
     expect(result.priority).toBe('medium');
     expect(result.comments).toEqual([]);
+    expect(result.linkedDecisionIds).toEqual([]);
     expect(result.linkedWorkItemKeys).toEqual([]);
     expect(result.impactLinks).toEqual([]);
   });
@@ -97,4 +152,5 @@ describe('Jira issue adapter', () => {
     });
 
     expect(result.comments).toEqual(['We are switching to Vendor B now.']);
-  });});
+  });
+});

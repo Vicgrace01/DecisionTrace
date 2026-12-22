@@ -1,0 +1,45 @@
+﻿name: Bug report
+description: Report a reproducible defect in DecisionTrace.
+title: "bug: "
+body:
+  - type: markdown
+    attributes:
+      value: "Report only data you are authorised to share. Do not include access tokens, private tenant exports or personal information."
+  - type: textarea
+    id: summary
+    attributes:
+      label: Expected and actual behaviour
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Provide the smallest repeatable sequence.
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected surface
+      options:
+        - Jira issue panel
+        - Confluence Command Center
+        - Review governance
+        - Rovo agent
+        - MCP action
+        - Installation or deployment
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version or commit
+      placeholder: "Forge version / Git commit"
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Sanitised error or evidence
+      description: Remove tenant IDs, user IDs, tokens and private content.

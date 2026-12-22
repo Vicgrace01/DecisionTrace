@@ -43,11 +43,27 @@ export interface DecisionGraphWorkItem {
   decisionIds?: readonly string[];
 }
 
-export interface DecisionEvidence {
-  claimKind: DecisionClaimKind;
-  claimText: string;
-  sourceField: "summary" | "description" | "comment" | "label" | "explicit-reference";
-  excerpt: string;
+export type DecisionEvidence =
+  | {
+      evidenceType: "claim-match";
+      claimKind: DecisionClaimKind;
+      claimText: string;
+      sourceField: "summary" | "description" | "comment" | "label";
+      excerpt: string;
+    }
+  | {
+      evidenceType: "explicit-reference";
+      sourceField: "explicit-reference";
+      referencedDecisionId: string;
+      referenceLabel: string | null;
+      excerpt: string;
+    };
+
+export interface UnresolvedDecisionReference {
+  id: string;
+  decisionId: string;
+  workItemKey: string;
+  referenceLabel: string | null;
 }
 
 export type DecisionWorkRelationship =
@@ -87,6 +103,7 @@ export interface DecisionGraph {
   decisionWorkLinks: DecisionWorkLink[];
   workItemLinks: WorkItemLink[];
   supersessionLinks: DecisionSupersessionLink[];
+  unresolvedDecisionReferences: UnresolvedDecisionReference[];
   stats: {
     decisionCount: number;
     workItemCount: number;
@@ -94,6 +111,7 @@ export interface DecisionGraph {
     issueLinkCount: number;
     parentLinkCount: number;
     supersessionCount: number;
+    unresolvedReferenceCount: number;
   };
 }
 
@@ -108,6 +126,7 @@ export interface AffectedWorkItem {
   path: string[];
   relationship: "direct" | "indirect";
   matchedClaims: DecisionGraphClaim[];
+  directEvidence: DecisionEvidence[];
   riskFlags: string[];
   severity: ImpactSeverity;
 }
@@ -155,6 +174,7 @@ function findClaimEvidence(
 ): DecisionEvidence | undefined {
   if (containsPhrase(item.summary, claim.text)) {
     return {
+      evidenceType: "claim-match",
       claimKind: claim.kind,
       claimText: claim.text,
       sourceField: "summary",
@@ -164,6 +184,7 @@ function findClaimEvidence(
 
   if (item.description && containsPhrase(item.description, claim.text)) {
     return {
+      evidenceType: "claim-match",
       claimKind: claim.kind,
       claimText: claim.text,
       sourceField: "description",
@@ -174,6 +195,7 @@ function findClaimEvidence(
   for (const comment of item.comments ?? []) {
     if (containsPhrase(comment, claim.text)) {
       return {
+        evidenceType: "claim-match",
         claimKind: claim.kind,
         claimText: claim.text,
         sourceField: "comment",
@@ -184,6 +206,7 @@ function findClaimEvidence(
   for (const label of item.labels ?? []) {
     if (containsPhrase(label, claim.text)) {
       return {
+        evidenceType: "claim-match",
         claimKind: claim.kind,
         claimText: claim.text,
         sourceField: "label",
@@ -210,6 +233,14 @@ function uniqueBy<T>(items: T[], keyOf: (item: T) => string): T[] {
   });
 }
 
+function findDecisionReferenceLabel(
+  item: DecisionGraphWorkItem,
+  decisionId: string
+): string | null {
+  const expected = `decisiontrace-decision-${decisionId}`.toLocaleLowerCase();
+  return (item.labels ?? []).find((label) => String(label).trim().toLocaleLowerCase() === expected) ?? null;
+}
+
 export function buildDecisionGraph(
   decisionsInput: readonly DecisionGraphDecision[],
   workItemsInput: readonly DecisionGraphWorkItem[]
@@ -225,9 +256,11 @@ export function buildDecisionGraph(
   ).map((item) => ({ ...item, key: normalizeKey(item.key) }));
 
   const knownWorkKeys = new Set(workItems.map((item) => item.key));
+  const knownDecisionIds = new Set(decisions.map((item) => item.id));
   const decisionWorkLinks: DecisionWorkLink[] = [];
   const workItemLinks: WorkItemLink[] = [];
   const supersessionLinks: DecisionSupersessionLink[] = [];
+  const unresolvedDecisionReferences: UnresolvedDecisionReference[] = [];
 
   for (const decision of decisions) {
     for (const item of workItems) {
@@ -245,11 +278,15 @@ export function buildDecisionGraph(
       const explicitReference = (item.decisionIds ?? []).includes(decision.id);
 
       if (explicitReference) {
+        const referenceLabel = findDecisionReferenceLabel(item, decision.id);
         evidence.push({
-          claimKind: "USE",
-          claimText: decision.title,
+          evidenceType: "explicit-reference",
           sourceField: "explicit-reference",
-          excerpt: `Jira work item explicitly references decision ${decision.id}`,
+          referencedDecisionId: decision.id,
+          referenceLabel,
+          excerpt: referenceLabel
+            ? `Jira label ${referenceLabel} explicitly references decision ${decision.id}`
+            : `Jira work item explicitly references decision ${decision.id}`,
         });
       }
 
@@ -294,6 +331,16 @@ export function buildDecisionGraph(
   }
 
   for (const item of workItems) {
+    for (const decisionId of item.decisionIds ?? []) {
+      if (knownDecisionIds.has(decisionId)) continue;
+      unresolvedDecisionReferences.push({
+        id: `${item.key}::${decisionId}`,
+        decisionId,
+        workItemKey: item.key,
+        referenceLabel: findDecisionReferenceLabel(item, decisionId),
+      });
+    }
+
     for (const impactLink of item.impactLinks ?? []) {
       const fromKey = normalizeKey(impactLink.fromKey);
       const toKey = normalizeKey(impactLink.toKey);
@@ -328,6 +375,10 @@ export function buildDecisionGraph(
   }
 
   const uniqueWorkItemLinks = uniqueBy(workItemLinks, (link) => link.id);
+  const uniqueUnresolvedReferences = uniqueBy(
+    unresolvedDecisionReferences,
+    (reference) => reference.id
+  );
 
   return {
     decisions,
@@ -335,6 +386,7 @@ export function buildDecisionGraph(
     decisionWorkLinks,
     workItemLinks: uniqueWorkItemLinks,
     supersessionLinks,
+    unresolvedDecisionReferences: uniqueUnresolvedReferences,
     stats: {
       decisionCount: decisions.length,
       workItemCount: workItems.length,
@@ -342,6 +394,7 @@ export function buildDecisionGraph(
       issueLinkCount: uniqueWorkItemLinks.filter((link) => link.relationship === "blocks").length,
       parentLinkCount: uniqueWorkItemLinks.filter((link) => link.relationship === "parent").length,
       supersessionCount: supersessionLinks.length,
+      unresolvedReferenceCount: uniqueUnresolvedReferences.length,
     },
   };
 }
@@ -381,8 +434,10 @@ export function calculateBlastRadius(
   );
 
   const directClaimsByKey = new Map<string, DecisionGraphClaim[]>();
+  const directEvidenceByKey = new Map<string, DecisionEvidence[]>();
   for (const link of directLinks) {
     directClaimsByKey.set(link.workItemKey, link.matchedClaims);
+    directEvidenceByKey.set(link.workItemKey, link.evidence);
   }
 
   // Traverse only canonical blocker-to-blocked and parent-to-child edges.
@@ -452,6 +507,7 @@ export function calculateBlastRadius(
       path: pathByKey.get(key) ?? [key],
       relationship: depth === 0 ? "direct" : "indirect",
       matchedClaims,
+      directEvidence: depth === 0 ? (directEvidenceByKey.get(key) ?? []) : [],
       riskFlags,
       severity: severityFor(riskFlags),
     });

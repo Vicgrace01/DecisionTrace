@@ -13,7 +13,9 @@ DecisionTrace exposes six read-oriented actions through its Rovo agent and Forge
 
 ## Safe output interpretation
 
-- The graph model can represent an explicit reference when supplied by an adapter. The current Forge Jira adapter does not yet extract a structured reference convention, so live app associations currently rely on phrase matches.
+- The Forge Jira adapter recognises `decisiontrace-decision-{confluencePageId}` labels. A resolved label is returned as explicit-reference evidence with its page ID and observed Jira label; it is not represented as a claim match or implementation proof.
+- A label whose page ID is absent from the current permission-scoped Confluence discovery result is returned as an unresolved reference. Check scan scope and page visibility before treating it as invalid.
+- Validity outcomes distinguish `EXPLICIT_REFERENCE_TO_APPROVED_DECISION`, `EXPLICIT_REFERENCE_TO_UNVERIFIED_DECISION`, and `EXPLICIT_DECISION_REFERENCE_NOT_RESOLVED`. A reference is an association only; it does not attest implementation, correctness, or compliance. A stale or rejected decision retains its higher-priority governance outcome.
 - A claim match is a signal for review, not a compliance verdict.
 - Mixed selected/excluded matches require human interpretation.
 - Review status is authoritative only when reviewer independence and the current source fingerprint are verified.

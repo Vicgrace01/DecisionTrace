@@ -55,12 +55,13 @@ const makeIssue = ({
   summary = 'Migrate login gateway to Vendor B',
   description = 'Authentication integration task',
   comments = [],
+  labels = [],
 } = {}) => ({
   key,
   fields: {
     summary,
     description,
-    labels: [],
+    labels,
     issuelinks: [],
     subtasks: [],
     status: { name: 'To Do' },
@@ -192,6 +193,84 @@ describe('DecisionTrace actual Rovo action handler', () => {
     expect(result.issue.commentCount).toBe(1);
     expect(result.decisionMatches).toHaveLength(1);
     expect(result.decisionMatches[0].evidence.some((item) => item.sourceField === 'comment')).toBe(true);
+  });
+
+
+  it('reports an approved explicit reference without treating the label as a USE claim', async () => {
+    configureScenario({
+      issue: makeIssue({
+        summary: 'Refactor login configuration',
+        description: 'Update the authentication module structure.',
+        labels: ['decisiontrace-decision-5144577'],
+      }),
+    });
+
+    const result = await checkDecisionValidity({ issueKey: 'AUTH-101' });
+    const referenceEvidence = result.decisionMatches[0].evidence.find(
+      (item) => item.evidenceType === 'explicit-reference'
+    );
+
+    expect(result.outcome).toBe('EXPLICIT_REFERENCE_TO_APPROVED_DECISION');
+    expect(result.summary.approvedExplicitReferenceMatches).toBe(1);
+    expect(result.summary.approvedActiveMatches).toBe(1);
+    expect(result.summary.approvedActiveClaimMatches).toBe(0);
+    expect(result.decisionMatches[0].relationship).toBe('explicit-reference');
+    expect(referenceEvidence).toMatchObject({
+      referencedDecisionId: '5144577',
+      referenceLabel: 'decisiontrace-decision-5144577',
+    });
+    expect(referenceEvidence).not.toHaveProperty('claimKind');
+    expect(referenceEvidence).not.toHaveProperty('claimText');
+  });
+
+  it('keeps an explicit reference visible when its approval is stale', async () => {
+    configureScenario({
+      issue: makeIssue({
+        summary: 'Refactor login configuration',
+        labels: ['decisiontrace-decision-5144577'],
+      }),
+      reviews: { '5144577': { status: 'approved', sourceVersion: 6 } },
+    });
+
+    const result = await checkDecisionValidity({ issueKey: 'AUTH-101' });
+    expect(result.outcome).toBe('STALE_APPROVAL_REQUIRES_REVIEW');
+    expect(result.decisionMatches[0].staleApproval).toBe(true);
+    expect(result.decisionMatches[0].evidence[0].evidenceType).toBe('explicit-reference');
+  });
+
+  it('reports a Jira reference absent from the current Confluence scan', async () => {
+    configureScenario({
+      issue: makeIssue({
+        summary: 'Refactor login configuration',
+        labels: ['decisiontrace-decision-9999999'],
+      }),
+    });
+
+    const result = await checkDecisionValidity({ issueKey: 'AUTH-101' });
+    expect(result.outcome).toBe('EXPLICIT_DECISION_REFERENCE_NOT_RESOLVED');
+    expect(result.unresolvedDecisionReferences).toEqual([
+      expect.objectContaining({
+        decisionId: '9999999',
+        issueKey: 'AUTH-101',
+        referenceLabel: 'decisiontrace-decision-9999999',
+      }),
+    ]);
+    expect(result.summary.unresolvedExplicitReferences).toBe(1);
+  });
+
+  it('does not let an explicit label make an unapproved decision authoritative', async () => {
+    configureScenario({
+      issue: makeIssue({
+        summary: 'Refactor login configuration',
+        labels: ['decisiontrace-decision-5144577'],
+      }),
+      reviews: {},
+    });
+
+    const result = await checkDecisionValidity({ issueKey: 'AUTH-101' });
+    expect(result.outcome).toBe('EXPLICIT_REFERENCE_TO_UNVERIFIED_DECISION');
+    expect(result.summary.approvedExplicitReferenceMatches).toBe(0);
+    expect(result.decisionMatches[0].authoritative).toBe(false);
   });
 
   it('flags work matching a reviewer-approved superseded decision as potentially stale', async () => {

@@ -10,7 +10,8 @@
 ## Matching and evidence
 
 - Claim matching is deterministic phrase matching after Unicode normalization, not semantic proof. It can miss paraphrases and can match a phrase in a context that does not indicate implementation.
-- The domain graph accepts structured decision references from `decisionIds`, but the live Forge Jira adapter does not currently parse a structured reference convention; live app associations are phrase-based.
+- The Forge Jira adapter recognises the canonical `decisiontrace-decision-{confluencePageId}` label and preserves it as explicit-reference evidence. This establishes an intentional association only; it does not prove implementation, correctness, or compliance.
+- References absent from the current Confluence discovery result are reported as unresolved. Permission scope, search filters, and discovery caps can explain the absence; do not automatically classify such references as invalid.
 - Comments and labels can contain discussion, historical notes, or exclusions. They are evidence sources, not implementation attestations.
 - An issue may match multiple candidate decisions. Conflicting or overlapping decisions require human resolution.
 - Source locators identify the observed quotation and source field/block where possible. A locator does not prove that the quoted statement remains current unless the source fingerprint and version are also checked.
